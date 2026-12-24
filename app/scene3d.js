@@ -35,7 +35,9 @@ const LOOKS = [
 ];
 // Where the sun sits from the middle of the establishing shot (degrees right and up), and the half-angle
 // of its picture in the sky.
-const BODIES = { giant: { right: -25, up: 27, half: 40 }, binary: { right: -15, up: 17, half: 31 } };
+// `at` is where it hangs in the establishing shot, as a fraction of the way from the middle to the edge of the
+// clear part of the window; `right` and `up` set the direction its light comes from, which is staged.
+const BODIES = { giant: { right: -25, up: 27, half: 40, at: [-0.60, 0.50] }, binary: { right: -15, up: 17, half: 31, at: [-0.46, 0.50] } };
 
 const TIERS = {
   high: { dpr: 2, samples: 4, bloom: 1, points: 1, sky: 4096, hole: 2048, map: 1536 },
@@ -45,14 +47,17 @@ const TIERS = {
 const TIER_ORDER = ['high', 'medium', 'low'];
 const FPS_CAP = { bridge: 60, focus: 30, dim: 15 };
 
-const MAXN = 8, SEG = 64;                 // most planets; route samples per leg
+const MAXN = 8, SEG = 120;                // most planets; route samples per leg
 const ROUTE = (MAXN + 2) * SEG + 1;       // one extra leg before the gate and one after the finish
 const TRAIL_N = 56, ROAD_W = 0.95;
 const FOV = 42, CHASE_FOV = 46;
 const TAU = Math.PI * 2, DEG = Math.PI / 180;
 const BRIDGE_RIDER = 2.6;         // the rider is drawn larger in the wide shot, so they can be found
 const CHASE_RIDER = 1.12;
-const ZOOM_NEAR = 0.35, ZOOM_FAR = 4.5, PITCH_LOW = -15 * DEG, PITCH_HIGH = 80 * DEG;
+const SPREAD = 2.5;               // how far apart the planets stand, against their first, tighter layout
+const SUN_AWAY = 4;               // and how many times further off the sun hangs
+const CLOSEST = 13, ZOOM_FAR = 4,   // nearest the user can come to the road, in world units; farthest, in default distances
+   PITCH_LOW = -15 * DEG, PITCH_HIGH = 80 * DEG;
 const STEER = 13;                 // damping rate of the camera controls: about 0.08 s behind the hand
 const BAY = { x: 2.7, top: 4.3, deep: 11.4, lip: -1.0 };          // the carrier's hangar, in its own space
 const WHEEL_R = 0.34;
@@ -94,6 +99,7 @@ function normalise(raw) {
     stages, position: clamp(position, 0, stages.length), focusing: !!s.focusing,
     systemIndex: Number.isFinite(s.systemIndex) ? ((Math.trunc(s.systemIndex) % 4) + 4) % 4 : 0,
     trail: TRAILS.has(s.trail) ? s.trail : 'yellow',
+    lap: Number.isFinite(s.lap) ? clamp(Math.trunc(s.lap), 0, 1e6) : 0,          // how often all four systems have been toured
   };
 }
 
@@ -205,6 +211,9 @@ const HOLE_BAKE_FS = /* glsl */`
     gl_FragColor = vec4(hit, fell);
   }`;
 
+const GLARE_FS = /* glsl */`
+  uniform vec3 uCol; uniform float uPower; varying vec2 vP;
+  void main(){ float d = length(vP); gl_FragColor = vec4(uCol * (exp(-d * 7.) * .34 + exp(-d * 2.6) * .045) * smoothstep(1., .55, d) * uPower, 1.); }`;
 const BODY_VS = /* glsl */`
   varying vec2 vP; void main(){ vP = position.xy * 2.; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }`;
 const BODY_HEAD = /* glsl */`
@@ -280,7 +289,7 @@ const HOLE_FS = /* glsl */`${BODY_HEAD}
       vec2 src = p * bend; vec3 sky = vec3(0.);
       vec3 dir = normalize(vC + (vX * src.x + vY * src.y) / float(${HOLE_EXT}) - cameraPosition);
       sky = textureLod(uSky, skyUv(dir), 0.).rgb * 1.15;
-      vec2 g = src * 1.7, id = floor(g), f = fract(g) - .5; float s = hash(id); vec2 o = (vec2(hash(id + 3.1), hash(id + 7.7)) - .5) * .7;
+      vec2 g = src * 2.6, id = floor(g), f = fract(g) - .5; float s = hash(id); vec2 o = (vec2(hash(id + 3.1), hash(id + 7.7)) - .5) * .7;
       vec2 radial = p / max(b, .01), dv = f - o; float stretch = 1. + 5. * exp(-abs(b - 4.6) * .9);
       float across = dot(dv, radial), along = dot(dv, vec2(-radial.y, radial.x)) / stretch;
       sky += step(.62, s) * exp(-(across * across + along * along) * mix(2600., 700., s)) * (.3 + 1.5 * hash(id + 1.)) * mix(vec3(.8, .88, 1.), uCol, .3);
@@ -311,7 +320,7 @@ const TRAFFIC_VS = /* glsl */`
   void main(){
     float k = fract(aSeed.x + uTime * (.004 + .006 * aSeed.y)); vec4 v = modelViewMatrix * vec4(position + aGo * (k - .5), 1.);
     gl_Position = projectionMatrix * v; gl_PointSize = (1.6 + 1.4 * aSeed.z) * uPx;
-    vCol = mix(vec3(1., .72, .42), vec3(.55, .85, 1.), step(.5, aSeed.w)) * smoothstep(0., .1, k) * smoothstep(1., .9, k) * smoothstep(110., 190., -v.z) * .8;
+    vCol = mix(vec3(1., .72, .42), vec3(.55, .85, 1.), step(.5, aSeed.w)) * smoothstep(0., .1, k) * smoothstep(1., .9, k) * smoothstep(280., 480., -v.z) * .8;
   }`;
 const COMET_VS = /* glsl */`
   uniform vec3 uHead, uTail; uniform float uW; varying vec2 vP;
@@ -530,7 +539,7 @@ const ROAD_FS = /* glsl */`
   void main(){
     float x = abs(vX), w = fwidth(vX) * .9 + .001; int leg = int(clamp(floor(vPos), 0., uN - 1.));
     vec3 lane = uLegs[0]; for (int i = 0; i < ${MAXN}; i++) if (i == leg) lane = uLegs[i];
-    float ridden = smoothstep(uPos + .004, uPos - .03, vPos) * step(0., vPos);
+    float ridden = smoothstep(uPos + .002, uPos - .012, vPos) * step(0., vPos);
     float kerb = smoothstep(.86 - w, .86 + w, x) * (1. - smoothstep(1. - w, 1., x));
     float blocks = step(.5, fract(vLen * .5));
     float cut = fwidth(vLen * .55), dash = smoothstep(.29 + cut, .29 - cut, abs(fract(vLen * .55 - uRoll * 6.) - .5)) * (1. - smoothstep(.09, .09 + w * 1.5, x));
@@ -560,8 +569,8 @@ const GLOW_FS = /* glsl */`
   void main(){
     int leg = int(clamp(floor(vPos), 0., uN - 1.)); vec3 lane = uLegs[0];
     for (int i = 0; i < ${MAXN}; i++) if (i == leg) lane = uLegs[i];
-    float ridden = smoothstep(uPos + .004, uPos - .05, vPos) * step(0., vPos), g = pow(max(0., 1. - abs(vX)), 2.4);
-    float ends = smoothstep(-.5, 0., vPos) * (1. - smoothstep(uN, uN + .1, vPos)), head = exp(-abs(vPos - uPos) * 14.) * ridden;
+    float ridden = smoothstep(uPos + .002, uPos - .02, vPos) * step(0., vPos), g = pow(max(0., 1. - abs(vX)), 2.4);
+    float ends = smoothstep(-.5, 0., vPos) * (1. - smoothstep(uN, uN + .1, vPos)), head = exp(-abs(vPos - uPos) * 35.) * ridden;
     gl_FragColor = vec4(mix(vec3(.10, .09, .34) * .55, lane * (.42 + head * .8), ridden) * g * ends * vNear, 1.);
   }`;
 const TRAIL_FS = /* glsl */`
@@ -669,6 +678,48 @@ const HULL_VS = /* glsl */`
   void main(){ vCol = color; vGlow = aGlow; vO = position; vNo = normal; vN = normalize(mat3(modelMatrix) * normal);
     vec4 w = modelMatrix * vec4(position, 1.); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`;
 
+// The horizon ship: heat-scored armour. aGlow: -1 plain, 0 plated, up to 1 a steady light, 2 a seam and 3 the
+// field ring (both live only while charged), 4 an engine face.
+const ARMOUR_FS = /* glsl */`
+  uniform vec3 uStarCol, uSun; uniform float uTime, uBay, uCharge, uSoot, uHeat, uJets; varying vec3 vN, vW, vCol, vO, vNo; varying float vGlow;
+  ${NOISE}
+  float hs(vec2 p){ vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+  void main(){
+    vec3 n = normalize(vN), V = normalize(cameraPosition - vW), L = normalize(uSun - vW), an = abs(vNo); if (dot(n, V) < 0.) n = -n;
+    vec2 q = an.x > max(an.y, an.z) ? vO.zy : an.y > an.z ? vO.zx : vO.xy; float w = fwidth(q.x) + fwidth(q.y), near = 1. - smoothstep(.05, .30, w), plated = step(-.5, vGlow) * step(vGlow, .5);
+    vec2 c = q * vec2(.30, .46); c += vec2(.5, .22); vec2 id = floor(c), f = abs(fract(c) - .5);
+    float seam = max(smoothstep(.5 - w * .7 - .025, .5, f.x), smoothstep(.5 - w - .035, .5, f.y)) * plated, plate = hs(id), bolt = smoothstep(.10, .07, length(vec2(f.x - .38, f.y - .36))) * plated * near;
+    float burn = vn(vec3(vO.xy * .55, vO.z * .16) + 4.), streak = vn(vec3(vO.xy * 2.6, vO.z * .22));                 // scoring runs back from the prow
+    float prow = exp(min(vO.z + 1., 0.) * .16), scored = smoothstep(.30, .75, burn * .6 + streak * .4) * (.35 + .65 * prow);
+    vec3 alb = vCol * mix(1., .80 + .40 * plate, plated) * (1. - .45 * seam * near + .25 * bolt);
+    alb = mix(alb, alb * vec3(1.30, .72, .46), scored * .55 * plated);
+    alb = mix(alb, vec3(.018, .016, .018), uSoot * plated * smoothstep(.12, .70, burn * .75 + streak * .25) * (.60 + .36 * prow));
+    alb = mix(alb, vec3(.30, .28, .27), uSoot * plated * smoothstep(.52, .95, burn) * smoothstep(.35, .8, streak) * .30);                         // ash where the armour has gone
+    float within = step(abs(vO.x), 2.80) * step(-.38, vO.y) * step(vO.y, 4.45) * step(-11.6, vO.z) * step(vO.z, -.9), key = max(dot(n, L), 0.) * (1. - .9 * within), top = .5 + .5 * n.y, f1 = pow(1. - clamp(dot(n, V), 0., 1.), 3.);
+    vec3 col = alb * (vec3(.07, .07, .12) + .13 * top + 1.15 * key * mix(vec3(1.), uStarCol, .42)) + f1 * (.05 + .50 * smoothstep(-.4, .6, dot(n, L))) * uStarCol * mix(.7, .3, uSoot);
+    col += pow(max(dot(reflect(-V, n), L), 0.), 24.) * .22 * (1. - uSoot * .8) * mix(vec3(1.), uStarCol, .4) * step(vGlow, .5);
+    col += vec3(1., .26, .05) * uHeat * plated * prow * (prow * prow * (.10 + 1.15 * smoothstep(.25, .85, burn * .5 + streak * .5)) + seam * .9);
+    vec3 lamp = vec3(0., 3.4, -4.6) - vO; col += vCol * within * vec3(1., .74, .44) * uBay * (.34 + 5. * max(dot(n, normalize(lamp)), 0.) / (3. + dot(lamp, lamp)));
+    float live = uCharge * (.80 + .20 * sin(uTime * .9 + vO.z * .5)); vec3 lit = vCol * 1.3;
+    if (vGlow > 3.5) lit = mix(vec3(.012), vCol * (.55 + 1.1 * uJets), uCharge);
+    else if (vGlow > 2.5) lit = mix(vec3(.020, .018, .030), vCol * (1.05 + .55 * sin(atan(vO.y, vO.x) * 3. + uTime * 1.3) * .5 + .3), uCharge);
+    else if (vGlow > 1.5) lit = mix(vCol * vec3(.060, .030, .022), vCol * 1.35, live);
+    gl_FragColor = vec4(mix(col, lit, clamp(vGlow, 0., 1.)), 1.);
+  }`;
+// Its field: a band of light at the ring while it waits, spreading over the whole ship before a dive.
+const FIELD_VS = /* glsl */`
+  varying vec3 vN, vW, vO; void main(){ vO = position; vN = normalize(mat3(modelMatrix) * normal); vec4 w = modelMatrix * vec4(position, 1.); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`;
+const FIELD_FS = /* glsl */`
+  uniform float uTime, uField, uSpread; varying vec3 vN, vW, vO;
+  void main(){
+    vec3 V = normalize(cameraPosition - vW); float f = pow(1. - clamp(abs(dot(normalize(vN), V)), 0., 1.), 2.4), z = vO.z + 5.5, a = atan(vO.y - 2.05, vO.x), reach = 1.5 + uSpread * 21.;
+    float cover = smoothstep(reach, reach - 1.4 - uSpread * 2., abs(z)), front = exp(-pow((abs(z) - reach + .8) / .55, 2.)) * smoothstep(0., .1, uSpread) * smoothstep(1., .8, uSpread);
+    float u = a * 7.639, v = z * 1.15, wx = max(fwidth(u), fwidth(v)); vec2 h = abs(fract(vec2(u + v * .5, v)) - .5); float cell = smoothstep(.44 - wx, .5, max(h.x, h.y)) * (1. - smoothstep(.15, .5, wx));
+    float wave = .5 + .5 * sin(z * 1.3 - uTime * 1.6 + sin(a * 3. + uTime * .5) * 1.4);
+    vec3 col = mix(vec3(.42, .30, 1.), vec3(.30, .85, 1.), wave) * (f * (.55 + .55 * wave) + cell * (.05 + .16 * wave) + .012) * cover + vec3(.70, .80, 1.) * front * .45;
+    gl_FragColor = vec4(col * uField, 1.);
+  }`;
+
 // Race furniture. aGlow parts wait in dim violet and take the leg's colour once the rider has passed.
 const POST_VS = /* glsl */`
   attribute float aGlow, aAt; attribute vec2 aPips; varying vec3 vN, vW, vCol; varying float vGlow, vAt;
@@ -679,7 +730,7 @@ const POST_FS = /* glsl */`
   void main(){
     vec3 n = normalize(vN), V = normalize(cameraPosition - vW), L = normalize(uSun - vW); int leg = int(clamp(floor(vAt), 0., uN - 1.));
     vec3 lane = uLegs[0]; for (int i = 0; i < ${MAXN}; i++) if (i == leg) lane = uLegs[i];
-    float on = smoothstep(uPos + .012, uPos - .004, vAt), wave = pow(.5 + .5 * sin((vAt * 9. + uRoll) * 6.2831853), 6.) * uChase;
+    float on = smoothstep(uPos + .005, uPos - .002, vAt), wave = pow(.5 + .5 * sin((vAt * 22. + uRoll) * 6.2831853), 6.) * uChase;
     vec3 col = vCol * (.10 + .9 * max(dot(n, L), 0.) + .15 * max(dot(n, V), 0.));
     vec3 glow = mix(vec3(.20, .20, .62) * (.8 + wave * 1.2), mix(lane, vec3(1.), .18) * (1.35 + wave * .7), on);
     gl_FragColor = vec4(mix(col, glow, step(.5, vGlow)), 1.);
@@ -698,7 +749,7 @@ const RAIL_FS = /* glsl */`
   uniform vec3 uLegs[${MAXN}]; uniform float uPos, uN; varying float vX, vPos, vLen; varying vec3 vW;
   void main(){
     int leg = int(clamp(floor(vPos), 0., uN - 1.)); vec3 lane = uLegs[0]; for (int i = 0; i < ${MAXN}; i++) if (i == leg) lane = uLegs[i];
-    float ridden = smoothstep(uPos + .004, uPos - .03, vPos) * step(0., vPos), ends = smoothstep(.02, .10, vPos) * (1. - smoothstep(uN - .10, uN - .02, vPos));
+    float ridden = smoothstep(uPos + .002, uPos - .012, vPos) * step(0., vPos), ends = smoothstep(.01, .04, vPos) * (1. - smoothstep(uN - .04, uN - .01, vPos));
     gl_FragColor = vec4(mix(vec3(.13, .13, .36), mix(lane, vec3(1.), .1) * .85, ridden), ends * .9);
   }`;
 // Camera flashes from the crowd along the last stretch of a stage.
@@ -941,7 +992,7 @@ const shin = () => { const l = RIG.shin, g = loft([[0.03, 0, 0.01, 0.01], [0.015
 const shoe = () => { const g = loft([[-0.045, -0.085, 0.006, 0.006], [-0.042, -0.075, 0.030, 0.034], [-0.040, -0.03, 0.036, 0.042], [-0.050, 0.05, 0.040, 0.033], [-0.060, 0.12, 0.043, 0.024], [-0.066, 0.165, 0.028, 0.015], [-0.068, 0.178, 0.004, 0.004]], 14);
   return merged([paint(g, (x, y, z) => (y < -0.075 ? CARBON : z > 0.02 && z < 0.045 ? RED : WHITE)), paint(box(0.075, 0.018, 0.075, 0, -0.092, 0.115), CARBON)]); };
 
-// ---------- the ship that carries the rider between systems ----------
+// ---------- the arrival ship: an ordinary, elegant transport ----------
 
 // Cross-sections of its hull from stern to bow: z, half-width, top, bottom, squareness, and how far the
 // upper lip leans forward. The road leaves the open bow along +z; y = 0 is the hangar deck, z = 0 is where
@@ -960,7 +1011,7 @@ function hullAt(z) {
   return [z, ...[1, 2, 3, 4, 5].map((j) => { const a = at(i - 2, j), b = at(i - 1, j), c = at(i, j), d = at(i + 1, j); return Math.max(0.05 - (j === 3 ? 9 : 0), 0.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - d) * t * t + (3 * b - a - 3 * c + d) * t * t * t)); })];
 }
 // Skin a run of rings of points. `hex(row, side)` colours each panel.
-function skin(rings, hex, glow = 0) {
+function skin(rings, hex, glow = 0, flatten = false) {
   const at = [], colour = [], sides = rings[0].length, c = new THREE.Color(), g = new THREE.BufferGeometry(), index = [], pos = [];
   rings.forEach((ring) => ring.forEach((p) => pos.push(p.x, p.y, p.z)));
   for (let i = 0; i < rings.length - 1; i++) for (let k = 0; k < sides - 1; k++) { const u = i * sides + k; index.push(u, u + 1, u + sides, u + 1, u + sides + 1, u + sides); }
@@ -974,6 +1025,7 @@ function skin(rings, hex, glow = 0) {
   }
   const flat = g.toNonIndexed(), n = flat.attributes.position.count;
   g.dispose();
+  if (flatten) flat.computeVertexNormals();
   for (let i = 0; i < n; i++) { const quad = Math.floor(i / 6); c.set(hex(Math.floor(quad / (sides - 1)), quad % (sides - 1))); colour.push(c.r, c.g, c.b); at.push(glow); }
   flat.setAttribute('color', new THREE.Float32BufferAttribute(colour, 3));
   flat.setAttribute('aGlow', new THREE.Float32BufferAttribute(at, 1));
@@ -1020,6 +1072,81 @@ function starship() {
 function driveWheel() {
   const R = 6.6, parts = [paint(new THREE.TorusGeometry(R, 0.24, 12, 120).scale(1, 1, 1.9), '#b4badb', -1), paint(new THREE.TorusGeometry(R - 0.26, 0.05, 6, 120), '#9fe0ff', 1), paint(new THREE.TorusGeometry(R + 0.25, 0.035, 6, 120), '#ffd23f', 1), paint(new THREE.TorusGeometry(3.0, 0.13, 8, 72).scale(1, 1, 1.6), '#1d1f47', -1)];
   for (let i = 0; i < 28; i++) { const a = (i / 28) * TAU, b = a + (i % 2 ? 0.55 : -0.55); parts.push(paint(strut([Math.cos(b) * 3.05, Math.sin(b) * 3.05, i % 2 ? 0.16 : -0.16], [Math.cos(a) * (R - 0.2), Math.sin(a) * (R - 0.2), 0], 0.03, 0.03, 5), '#cfd6f6', -1)); }
+  return merged(parts);
+}
+
+// ---------- the horizon ship: short, broad and armoured, built for one crossing ----------
+
+// Its bay opens through a blunt heat shield, on the same deck and to the same size as the arrival ship's, so
+// the road, the rider and the camera treat both alike. Sections: z, half-width, top, bottom, corner cut.
+const BLOCK = [[-19.6, 3.3, 5.2, -1.2, 1.3], [-18.2, 4.3, 6.1, -2.1, 1.7], [-12, 5.0, 6.6, -2.6, 2.0], [-6, 5.1, 6.7, -2.7, 2.0], [-3.4, 4.8, 6.4, -2.4, 1.9]];
+const RING_Z = -5.5, RING_R = 8.7, MID_Y = 2.05;
+
+function horizonShip() {
+  const PLATE = '#5a5566', DARK = '#2c2936', BRONZE = '#8f5638', RIB = '#8b8595', SEAM = '#ff8a35', parts = [];
+  const octagon = ([z, w, top, low, c], grow = 0) => [[1, 0, 1], [1, 1, 0], [-1, 1, 0], [-1, 0, 1], [-1, 0, 0], [-1, 1, 1], [1, 1, 1], [1, 0, 0], [1, 0, 1]].map(([s, cutX, up], i) => {
+    const high = i < 4 || i === 8, x = cutX ? w - c : w, y = high ? (cutX ? top : top - c) : cutX ? low : low + c;
+    return new THREE.Vector3(s * (x + grow * (cutX ? 0.6 : 1)), y + (high ? 1 : -1) * grow * (cutX ? 1 : 0.6), z);
+  });
+  const at = (z) => { let i = 1; while (i < BLOCK.length - 1 && BLOCK[i][0] < z) i++; const k = clamp((z - BLOCK[i - 1][0]) / (BLOCK[i][0] - BLOCK[i - 1][0]), 0, 1); return [z, ...[1, 2, 3, 4].map((j) => lerp(BLOCK[i - 1][j], BLOCK[i][j], k))]; };
+  const hoop = (z0, z1, inner, outer, hex, glow) => parts.push(skin([octagon(at(z0), inner), octagon(at(z0), outer), octagon(at(z1), outer), octagon(at(z1), inner)], () => hex, glow, true));
+
+  parts.push(skin(BLOCK.map((b) => octagon(b)), (i, k) => (k > 3 && k < 7 ? DARK : k === 1 ? '#4a4656' : PLATE), 0, true));
+  parts.push(skin([octagon([-19.6, 0.1, 2.1, 1.9, 0.05]), octagon(BLOCK[0])], () => DARK, 0, true));
+  // The shield: a blunt, tiled face sloping back from the mouth.
+  const mouth = [BAY.lip, 2.78, 4.42, -0.36, 0.45];
+  parts.push(skin([octagon([-4.3, 5.0, 6.6, -2.6, 1.9]), octagon([-3.5, 6.5, 7.9, -3.9, 2.5]), octagon([-2.5, 6.6, 8.0, -4.0, 2.5]), octagon([-1.55, 5.5, 7.0, -2.9, 2.1]), octagon([BAY.lip, 3.9, 5.5, -1.45, 1.3]), octagon(mouth)], (i, k) => (i === 1 ? RIB : i < 1 ? DARK : (i + k) % 2 ? BRONZE : '#7a4630'), 0, true));
+  hoop(-4.75, -4.55, 0, 0.10, SEAM, 2);
+  for (const [grow, z] of [[1.72, -2.42], [0.62, -1.42]]) {     // glowing joints between the rows of tiles
+    const o = octagon([z, 4.86, 6.36, -2.3, 1.85], grow);
+    for (let i = 0; i < 8; i++) parts.push(paint(strut(o[i].toArray(), o[i + 1].toArray(), 0.055, 0.055, 6), SEAM, 2));
+  }
+  // Chequered lip, then the hangar.
+  for (let i = 0; i < 15; i++) for (let j = 0; j < 2; j++) parts.push(paint(box(0.38, 0.32, 0.10, -2.66 + i * 0.38, 4.62 + j * 0.32, BAY.lip - 0.01), (i + j) % 2 ? '#0d0c24' : '#e9e4ee', 0.5));
+  for (const s of [-1, 1]) for (let i = 0; i < 12; i++) for (let j = 0; j < 2; j++) parts.push(paint(box(0.32, 0.38, 0.10, s * (2.98 + j * 0.32), 0.05 + i * 0.38, BAY.lip - 0.01), (i + j) % 2 ? '#0d0c24' : '#e9e4ee', 0.5));
+  const room = [BAY.lip, -4.3, -7.8, -BAY.deep].map((z) => octagon([z, BAY.x + 0.05, 4.42, -0.34, 0.45]));
+  parts.push(skin(room, (i, k) => (k === 5 ? '#3a3644' : i % 2 ? '#7d7788' : '#918a9a'), -1, true), paint(box(5.5, 4.8, 0.1, 0, 2, -BAY.deep), '#6a6474', -1), paint(box(2.6, 2.6, 0.08, 0, 1.2, -BAY.deep + 0.1), DARK, -1));
+  for (let i = 0; i < 4; i++) {                                // heavy frames along the hangar, each with a lamp strip
+    const z = -10 + i * 2.5, o = octagon([z, BAY.x - 0.10, 4.27, -0.34, 0.45]);
+    for (const k of [0, 1, 2, 3, 7]) parts.push(paint(strut(o[k].toArray(), o[k + 1].toArray(), 0.13, 0.13, 6), '#4a4555', -1));
+    parts.push(paint(box(3.6, 0.05, 0.16, 0, 4.12, z), '#ffc98a', 1));
+    for (const s of [-1, 1]) parts.push(paint(box(0.05, 2.2, 0.12, s * (BAY.x - 0.24), 2.1, z), '#ffc98a', 1));
+  }
+  for (const s of [-1, 1]) parts.push(paint(box(0.08, 0.05, BAY.deep - 1.4, s * 1.35, -0.16, -BAY.deep / 2 - 0.8), '#ff8a35', 1));
+
+  // The cage: three great ribs and the bars that tie them, with seams glowing between.
+  for (const z of [-16.4, -12.2, -8.2]) hoop(z - 0.42, z + 0.42, -0.05, 0.52, RIB, -1);
+  for (const k of [0, 1, 2, 3, 4, 5, 6, 7]) for (let i = 0; i < 2; i++) { const p = octagon(at([-16.8, -12, -7.8][i]), 0.42)[k], o = octagon(at([-16.8, -12, -7.8][i + 1]), 0.42)[k]; parts.push(paint(strut(p.toArray(), o.toArray(), 0.16, 0.16, 6), RIB, -1)); }
+  for (const z of [-17.5, -14.3, -10.2, -6.6]) hoop(z - 0.07, z + 0.07, 0, 0.06, SEAM, 2);
+  for (const s of [-1, 1]) for (const y of [0.9, 3.2]) parts.push(paint(box(0.10, 0.12, 11.5, s * 5.04, y, -11.6), SEAM, 2));
+  // Four broad engines, and three radiator fins set like the legs of a Y.
+  for (const x of [-1.75, 1.75]) for (const y of [0.25, 3.75]) {
+    parts.push(paint(new THREE.CylinderGeometry(1.15, 1.72, 2.5, 28, 1, true).rotateX(-Math.PI / 2).translate(x, y, -20.6), DARK, -1), paint(new THREE.TorusGeometry(1.70, 0.14, 8, 36).translate(x, y, -21.8), RIB, -1), paint(new THREE.CircleGeometry(1.35, 28).rotateY(Math.PI).translate(x, y, -20.9), '#ffb070', 4), paint(new THREE.TorusGeometry(1.36, 0.05, 6, 32).translate(x, y, -21.3), SEAM, 2));
+  }
+  for (const turn of [0, 1, 2]) {
+    const fin = (g) => g.translate(0, -MID_Y, 0).rotateZ((turn / 3) * TAU).translate(0, MID_Y, 0), foot = turn ? 6.4 : 6.5, tip = turn ? 9.9 : 10.0, low = -18.6, high = -9.6;
+    const edge = new THREE.Shape([[low, foot - 1.2], [high, foot - 1.2], [high - 2.6, tip], [low + 0.6, tip]].map(([z, y]) => new THREE.Vector2(z, y)));
+    for (const x of [-0.34, 0.34]) parts.push(paint(fin(facets(new THREE.ExtrudeGeometry(edge, { depth: 0.10, bevelEnabled: false })).rotateY(-Math.PI / 2).translate(x + 0.05, 0, 0)), '#3b3646', -1));
+    for (let i = 0; i < 7; i++) { const u = i / 6, z0 = lerp(low + 0.9, high - 1.6, u), z1 = lerp(low + 1.1, high - 3.2, u); for (const x of [-0.42, 0.42]) parts.push(paint(fin(strut([x, foot - 0.4, z0], [x, tip - 0.3, z1], 0.035, 0.035, 5)), SEAM, 2)); }
+    parts.push(paint(fin(strut([0, tip, low + 0.6], [0, tip, high - 2.6], 0.16, 0.16, 8)), RIB, -1), paint(fin(strut([0, tip, high - 2.6], [0, foot - 0.6, high - 0.3], 0.16, 0.16, 8)), RIB, -1));
+  }
+  return merged(parts);
+}
+
+// The ring that raises the field, turning about z. Spent, it is drawn in close round the hull and goes dark.
+function fieldRing() {
+  const R = RING_R, parts = [paint(new THREE.TorusGeometry(R, 0.20, 10, 120).scale(1, 1, 2.0), '#5a5566', -1), paint(new THREE.TorusGeometry(R - 0.24, 0.10, 8, 120), '#8f7bff', 3), paint(new THREE.TorusGeometry(R + 0.20, 0.06, 6, 120), '#7fd8ff', 3)];
+  for (let i = 0; i < 12; i++) {
+    const turn = (g) => g.rotateZ((i / 12) * TAU);
+    parts.push(paint(turn(box(0.95, 1.7, 1.25, R + 0.05, 0, 0)), i % 3 ? '#4a4656' : '#8f5638', -1), paint(turn(box(0.12, 1.1, 0.28, R - 0.46, 0, 0)), '#a9c8ff', 3), paint(turn(box(0.10, 0.9, 1.30, R + 0.50, 0, 0)), '#7fd8ff', 3), paint(turn(box(0.7, 0.24, 1.32, R + 0.05, 0.62, 0)), '#8b8595', -1), paint(turn(box(0.7, 0.24, 1.32, R + 0.05, -0.62, 0)), '#8b8595', -1));
+  }
+  return merged(parts);
+}
+
+// Half of the armoured door, hung at its outer edge so that it can run shut across the mouth.
+function bayDoor(side) {
+  const w = 2.74, parts = [paint(box(w, 4.76, 0.26, -side * w / 2, 0, 0), '#7a4630'), paint(box(0.09, 4.76, 0.32, -side * (w - 0.05), 0, 0), '#ff8a35', 2)];
+  for (let i = 0; i < 4; i++) parts.push(paint(box(w - 0.3, 0.18, 0.40, -side * w / 2, -1.8 + i * 1.2, 0), '#8b8595', -1));
   return merged(parts);
 }
 
@@ -1108,7 +1235,7 @@ export async function createScene(canvas, { onCue } = {}) {
   renderer.setClearColor(lin(SPACE), 1);
   renderer.info.autoReset = false;
 
-  const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(FOV, 1, 0.25, 4000);
+  const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(FOV, 1, 0.25, 9000);
   scene.add(camera);
   const system = new THREE.Group(), sky = new THREE.Group();   // the solar system; things that follow the camera
   scene.add(system, sky);
@@ -1180,7 +1307,7 @@ export async function createScene(canvas, { onCue } = {}) {
   const nebula = mesh(own(new THREE.SphereGeometry(2000, 48, 32)), own(new THREE.MeshBasicMaterial({
     map: nebulaMap.texture, side: THREE.BackSide, depthWrite: false, depthTest: false, fog: false })), sky, -10);
   // Two shells of nearer gas around the system. They stay put while the backdrop travels with the camera.
-  const shells = [[1750, 0, 0.8], [1080, 2.1, 1]].map(([radius, turn, power]) => {
+  const shells = [[3900, 0, 0.8], [2500, 2.1, 1]].map(([radius, turn, power]) => {
     const m = mesh(nebula.geometry, own(new THREE.MeshBasicMaterial({ map: wispMap.texture, side: THREE.BackSide, transparent: true, depthWrite: false,
       blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, opacity: power })), scene, turn ? -6 : -7);
     m.scale.setScalar(radius / 2000);
@@ -1205,7 +1332,7 @@ export async function createScene(canvas, { onCue } = {}) {
     parent.add(points);
     return points;
   }
-  const layers = [starLayer(11000, 1500, 1, 1.6, 0, 0.35, sky, 11), starLayer(2600, 900, 1.4, 2.4, 0.02, 0.5, scene, 12), starLayer(1100, 480, 1.7, 2.1, 0.03, 0.5, scene, 13)];
+  const layers = [starLayer(11000, 1500, 1, 1.6, 0, 0.35, sky, 11), starLayer(2600, 2200, 1.4, 2.4, 0.02, 0.5, scene, 12), starLayer(1100, 1200, 1.7, 2.1, 0.03, 0.5, scene, 13)];
 
   const billboard = own(new THREE.PlaneGeometry(1, 1));
 
@@ -1218,10 +1345,12 @@ export async function createScene(canvas, { onCue } = {}) {
     m.scale.setScalar(2000 * Math.tan(BODIES[kind].half * DEG));
     return [kind, m];
   }));
+  // The sun's glare, wider than its own picture now that it stands further off.
+  const glare = mesh(billboard, material(BILL_VS, GLARE_FS, { uCol: starCol, uPower: bodyU.uPower, uSize: { value: 620 } }, ADD), sky, -8);
   let bodyKind = 'giant', bodyRoll = 0, bodySize = 1;
 
   // The gateway stands in the world, beyond the last planet.
-  const HOLE_SIZE = 27, holeUp = new THREE.Vector3(0, 1, 0), holeU = { ...bodyU, uPower: { value: 0.9 }, uHitA: { value: holeMaps[0].texture }, uHitB: { value: holeMaps[1].texture }, uSky: { value: nebulaMap.texture }, uView: { value: new THREE.Vector2() }, uFlip: { value: 1 } };
+  const HOLE_SIZE = 162, holeUp = new THREE.Vector3(0, 1, 0), holeU = { ...bodyU, uPower: { value: 0.9 }, uHitA: { value: holeMaps[0].texture }, uHitB: { value: holeMaps[1].texture }, uSky: { value: nebulaMap.texture }, uView: { value: new THREE.Vector2() }, uFlip: { value: 1 } };
   const hole = mesh(billboard, material(HOLE_VS, HOLE_FS, holeU, PRE), system, -1);
   hole.scale.setScalar(HOLE_SIZE * 2);
 
@@ -1243,11 +1372,13 @@ export async function createScene(canvas, { onCue } = {}) {
     trafficGeo.setAttribute('aGo', new THREE.Float32BufferAttribute(go, 3));
     trafficGeo.setAttribute('aSeed', new THREE.Float32BufferAttribute(seed, 4));
   }
+  trafficGeo.scale(2.5, 2.5, 2.5);
+  trafficGeo.attributes.aGo.array.forEach((v, i, all) => { all[i] = v * 2.5; });
   const traffic = new THREE.Points(trafficGeo, material(TRAFFIC_VS, BURST_FS, { uTime: time, uPx: { value: 1 } }, ADD));
   traffic.frustumCulled = false;
   traffic.renderOrder = -5;
   scene.add(traffic);
-  const cometU = { uHead: { value: new THREE.Vector3() }, uTail: { value: new THREE.Vector3(1, 0, 0) }, uW: { value: 5 }, uPower: { value: 0 }, uCol: bodyU.uB };
+  const cometU = { uHead: { value: new THREE.Vector3() }, uTail: { value: new THREE.Vector3(1, 0, 0) }, uW: { value: 12 }, uPower: { value: 0 }, uCol: bodyU.uB };
   const comet = mesh(billboard, material(COMET_VS, COMET_FS, cometU, { ...ADD, side: THREE.DoubleSide }), scene, -5);
 
   // ---------- planets (pooled) ----------
@@ -1320,23 +1451,53 @@ export async function createScene(canvas, { onCue } = {}) {
     system.add(m);
     return m;
   }
-  const POSTS = 22, posts = furniture(railPost(), MAXN * POSTS * 2), markers = furniture(marker(), MAXN * 4 * 2);
+  const POSTS = 52, posts = furniture(railPost(), MAXN * POSTS * 2), markers = furniture(marker(), MAXN * 4 * 2);
 
   // ---------- the carrier ----------
 
-  // One brings the rider in and rests at the start; its twin waits at the last planet to carry them on.
-  const bayGlow = { value: 1 }, hullMat = material(HULL_VS, HULL_FS, { uStarCol: starCol, uSun: sun, uTime: time, uBay: bayGlow }, { vertexColors: true, side: THREE.DoubleSide });
-  const hullGeo = own(starship()), driveGeo = own(driveWheel()), jets = { value: 0.5 };
+  // At the start stands the ship that brought the rider here: the arrival ship on the first tour of all, and
+  // after that the horizon ship that made the crossing, spent. A fresh one, charged, waits past the last planet.
+  const bayGlow = { value: 1 }, hullUniforms = { uStarCol: starCol, uSun: sun, uTime: time, uBay: bayGlow }, hullMat = material(HULL_VS, HULL_FS, hullUniforms, { vertexColors: true, side: THREE.DoubleSide });
+  const jets = { value: 0.5 };
+  const lampAt = (craft, x, y, z, size, hex, power) => { const m = mesh(billboard, material(BILL_VS, GLINT_FS, { uCol: { value: lin(hex) }, uPower: power, uSize: { value: size } }, ADD), craft, 4); m.position.set(x, y, z); return m; };
   const [dock, carrier] = [0, 1].map(() => {
     const craft = new THREE.Group();
+    craft.userData = { rest: new THREE.Matrix4(), inverse: new THREE.Matrix4(), armoured: true };
     scene.add(craft);
-    mesh(hullGeo, hullMat, craft);
-    craft.userData = { wheel: mesh(driveGeo, hullMat, craft), rest: new THREE.Matrix4(), inverse: new THREE.Matrix4() };
-    craft.userData.wheel.position.set(0, 1.9, -21.2);
     return craft;
   });
-  const lampAt = (craft, x, y, z, size, hex, power) => { const m = mesh(billboard, material(BILL_VS, GLINT_FS, { uCol: { value: lin(hex) }, uPower: power, uSize: { value: size } }, ADD), craft, 4); m.position.set(x, y, z); return m; };
-  for (const craft of [dock, carrier]) for (const x of [-9.4, 9.4]) lampAt(craft, x, -0.2, -27.5, 2.6, '#8fd0ff', jets);
+  const arrival = new THREE.Group();
+  dock.add(arrival);
+  mesh(own(starship()), hullMat, arrival);
+  const driveRing = mesh(own(driveWheel()), hullMat, arrival);
+  driveRing.position.set(0, 1.9, -21.2);
+  for (const x of [-9.4, 9.4]) lampAt(arrival, x, -0.2, -27.5, 2.6, '#8fd0ff', jets);
+
+  const armourGeo = own(horizonShip()), ringGeo2 = own(fieldRing()), doorGeo = [-1, 1].map((s) => own(bayDoor(s))), fieldGeo = own(new THREE.SphereGeometry(1, 72, 48).scale(10.2, 10.0, 15.5).translate(0, MID_Y, -9.5));
+  const [spentShip, freshShip] = [dock, carrier].map((craft) => {
+    const group = new THREE.Group(), u = { ...hullUniforms, uCharge: { value: craft === carrier ? 1 : 0 }, uSoot: { value: craft === carrier ? 0 : 1 }, uHeat: { value: 0 }, uJets: jets }, power = { value: 0 };
+    craft.add(group);
+    const mat = material(HULL_VS, ARMOUR_FS, u, { vertexColors: true, side: THREE.DoubleSide }), fieldU = { uTime: time, uField: { value: 0 }, uSpread: { value: 0 } };
+    mesh(armourGeo, mat, group);
+    const ring = mesh(ringGeo2, mat, group), doors = [-1, 1].map((s, i) => { const m = mesh(doorGeo[i], mat, group); m.position.set(s * 2.76, 2.03, -1.75); return m; });
+    ring.position.set(0, MID_Y, RING_Z);
+    const lamps = [-1.75, 1.75].map((x) => lampAt(group, x, 2.0, -22.4, 4.2, '#ffa050', power));
+    return { group, u, ring, doors, lamps, power, turn: 0, field: mesh(fieldGeo, material(FIELD_VS, FIELD_FS, fieldU, ADD), group, 5), fieldU };
+  });
+  // Set how alive a horizon ship is: charge 0..1, how far its field has spread, how far its doors are shut, prow heat.
+  function dressShip(s, charge, spread, shut, heat, dt, quiet) {
+    s.u.uCharge.value = charge;
+    s.u.uHeat.value = heat;
+    s.turn += dt * charge * (0.10 + spread * 2.2);
+    s.ring.rotation.z = s.turn;
+    s.ring.scale.setScalar(lerp(0.80, 1 + spread * 0.04, smooth(0, 1, charge)));
+    s.doors.forEach((d) => { d.visible = shut > 0.01; d.scale.x = Math.max(0.01, shut); });
+    s.fieldU.uField.value = charge * lerp(quiet ? 0.45 : 0.75, 1.0, spread);
+    s.fieldU.uSpread.value = spread;
+    s.field.visible = charge > 0.02;
+    s.power.value = charge * jets.value;
+    for (const l of s.lamps) l.visible = charge > 0.02;
+  }
   const bayLamps = [dock, carrier].map((craft) => lampAt(craft, 0, 2.0, 0.6, 6.5, '#ffcf8a', { value: 0.16 }));
 
   // ---------- rider ----------
@@ -1463,7 +1624,7 @@ export async function createScene(canvas, { onCue } = {}) {
   let insetK = 1, fitDirty = true;
   const orbit = { yaw: 0, pitch: 0, zoom: 1, toYaw: 0, toPitch: 0, toZoom: 1, pan: new THREE.Vector3(), toPan: new THREE.Vector3(), spinYaw: 0, spinPitch: 0 };
   // What a shot asks of the frame; cleared before every update.
-  const fx = { streak: 0, stretch: 0, speed: 0, tunnel: 0, flash: 0, blur: 0, bloom: 0, engine: 0, fov: 0, fade: 1, kick: 0, hide: false, free: 0, crowd: 0, soft: 0, body: 1, bay: 1, jets: 0, stowed: false, red: 0 };
+  const fx = { streak: 0, stretch: 0, speed: 0, tunnel: 0, flash: 0, blur: 0, bloom: 0, engine: 0, fov: 0, fade: 1, kick: 0, hide: false, free: 0, crowd: 0, soft: 0, body: 1, bay: 1, jets: 0, stowed: false, red: 0, shut: 0, spread: 0, heat: 0, dockShut: 0, dockCharge: 0, dockHeat: 0 };
   const flashCol = grade.uniforms.uFlashCol.value;
 
   const looping = () => running && visible && !lost && !dead && !document.hidden && !reduceQuery.matches && W > 0;
@@ -1522,7 +1683,7 @@ export async function createScene(canvas, { onCue } = {}) {
     for (let i = 0; i < n; i++) {
       const p = planets[i], side = (i % 2 ? -1 : 1) * flip, last = i === n - 1;
       p.r = (theme.value === 1 ? lerp(3.0, 5.0, rnd()) : lerp(3.0, 4.2, rnd())) * (last ? 1.08 : 1) * (n > 6 ? 0.86 : 1);
-      p.at.set(21 + gap * i + (rnd() - 0.5) * 2, side * -lerp(0.6, 3.6, rnd()) + (rnd() - 0.5) * 3, side * lerp(5, 9.5, rnd()));
+      p.at.set(21 + gap * i + (rnd() - 0.5) * 2, side * -lerp(0.6, 3.6, rnd()) + (rnd() - 0.5) * 3, side * lerp(5, 9.5, rnd())).multiplyScalar(SPREAD);
       const wide = p.r * 1.5 + 2.1, drop = p.r * 0.55, tilt = p.r * 0.28;
       knots.push(new THREE.Vector3(p.at.x - wide * 0.92, p.at.y - drop + tilt, p.at.z + side * wide * 0.25));
       p.stop.set(p.at.x + wide * 0.1, p.at.y - drop, p.at.z + side * wide);
@@ -1533,9 +1694,9 @@ export async function createScene(canvas, { onCue } = {}) {
     // From the last planet the road runs up into the open bay of the ship that waits there. Beyond it: the gateway.
     const end = planets[n - 1], wide = end.r * 1.5 + 2.1, side = Math.sign(end.at.z), away = new THREE.Vector3(0.72, 0.10, -0.69).normalize(), dockAt = new THREE.Vector3(end.at.x + wide + 7.5, end.at.y + 1.5, end.at.z - (side > 0 ? 5 : 7));
     knots.push(dockAt.clone().addScaledVector(away, -3.2), dockAt.clone());
-    hole.position.copy(dockAt).addScaledVector(away, 50).add(v1.set(3, 12, 0));
+    hole.position.copy(dockAt).add(v1.set(92, 30, -205));     // far enough back for the ship to stand clear in front of it
     stops.push(knots.length - 1);
-    const curve = new THREE.CatmullRomCurve3(knots, false, 'centripetal'), fine = 200, spots = Array.from({ length: fine + 1 }, () => new THREE.Vector3()), far = new Float32Array(fine + 1);
+    const curve = new THREE.CatmullRomCurve3(knots, false, 'centripetal'), fine = 420, spots = Array.from({ length: fine + 1 }, () => new THREE.Vector3()), far = new Float32Array(fine + 1);
     let total = 0;
     for (let leg = 0; leg <= n + 1; leg++) {                   // leg 0 is the run-up to the gate
       for (let k = 0; k <= fine; k++) {
@@ -1581,7 +1742,7 @@ export async function createScene(canvas, { onCue } = {}) {
     }
     for (const [m, k] of [[posts, k1], [markers, k2]]) { m.count = k; m.instanceMatrix.needsUpdate = m.geometry.attributes.aAt.needsUpdate = m.geometry.attributes.aPips.needsUpdate = true; }
     for (let i = 0; i < n; i++) {
-      routeAt(i + 0.985, v1, v2, v3);
+      routeAt(i + 0.994, v1, v2, v3);
       m4.makeBasis(c1.crossVectors(v3, v2).normalize(), v3, v2);
       planets[i].arch.quaternion.setFromRotationMatrix(m4);
       planets[i].arch.position.copy(v1);
@@ -1606,9 +1767,14 @@ export async function createScene(canvas, { onCue } = {}) {
     p.u.uRelief.value = RELIEF[type];
   }
 
+  const keyOf = (s) => `${s.systemIndex}|${s.stages.length}|${s.lap}`;
+
   function build() {
     const { systemIndex, stages } = state, n = stages.length, rnd = seeded(systemIndex + 1), look = lookOf(systemIndex);
-    builtKey = `${systemIndex}|${n}`;
+    builtKey = keyOf(state);
+    dock.userData.armoured = systemIndex > 0 || state.lap > 0;
+    arrival.visible = !dock.userData.armoured;
+    spentShip.group.visible = dock.userData.armoured;
     theme.value = look.theme;
     starCol.value.copy(look.star);
     nebA.value.copy(look.a);
@@ -1631,7 +1797,7 @@ export async function createScene(canvas, { onCue } = {}) {
     bake(wispBake, wispMap);
     bodyKind = look.sun; bodyRoll = look.roll; bodySize = look.size;
     bakeHole();
-    for (const kind in bodies) { bodies[kind].visible = kind === bodyKind; bodies[kind].scale.setScalar(2000 * Math.tan(BODIES[kind].half * DEG) * bodySize); }
+    for (const kind in bodies) { bodies[kind].visible = kind === bodyKind; bodies[kind].scale.setScalar(2000 * (Math.tan(BODIES[kind].half * DEG) / SUN_AWAY) * bodySize); }
     for (let i = 0; i < galaxies.count; i++) {
       const z = rnd() * 2 - 1, turn = rnd() * TAU, flat = Math.sqrt(1 - z * z), size = lerp(26, 150, rnd() ** 3.5);
       v1.set(Math.cos(turn) * flat, z, Math.sin(turn) * flat).multiplyScalar(1500);
@@ -1702,7 +1868,7 @@ export async function createScene(canvas, { onCue } = {}) {
 
   // Bring colours and planet surfaces into line with `state`. With `snap`, nothing fades in.
   function reflect(snap) {
-    if (builtKey !== `${state.systemIndex}|${state.stages.length}`) { build(); snap = true; shipPos = state.position; }
+    if (builtKey !== keyOf(state)) { build(); snap = true; shipPos = state.position; }
     const colours = TRAILS.get(state.trail);
     state.stages.forEach((st, i) => {
       const p = planets[i];
@@ -1758,17 +1924,18 @@ export async function createScene(canvas, { onCue } = {}) {
 
   const back = (yaw, pitch, out) => out.set(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch));
 
+  let sunPlaced = false;
   // Find the camera distance and aim that put the whole system inside the safe rectangle.
   function refit() {
     fitDirty = false;
     const sw = Math.max(60, W - inset.left - inset.right), sh = Math.max(60, H - inset.top - inset.bottom);
-    const tall = smooth(1.15, 0.55, sw / sh), n = route.n;
+    const tall = smooth(1.15, 0.55, sw / sh), squat = smooth(2.2, 4, sw / sh), n = route.n;
     fit.yaw = lerp(-8 * DEG, -66 * DEG, tall);
-    fit.pitch = lerp(23 * DEG, 40 * DEG, tall);
+    fit.pitch = lerp(lerp(23, 9, squat) * DEG, 40 * DEG, tall);
     const tanV = Math.tan((FOV * DEG) / 2), roomX = tanV * (sw / H) * 0.93, roomY = tanV * (sh / H) * 0.90;
     const bk = back(fit.yaw, fit.pitch, c1), right = c2.set(Math.cos(fit.yaw), 0, -Math.sin(fit.yaw)), up = c3.crossVectors(bk, right);
-    fit.at.set(30, 0, 0);
-    fit.dist = 90;
+    fit.at.set(110, 10, -10);
+    fit.dist = 330;
     for (let pass = 0; pass < 16; pass++) {
       let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
       const add = (p, r) => {
@@ -1777,9 +1944,9 @@ export async function createScene(canvas, { onCue } = {}) {
         x0 = Math.min(x0, (x - r) / d); x1 = Math.max(x1, (x + r) / d); y0 = Math.min(y0, (y - r) / d); y1 = Math.max(y1, (y + r) / d);
       };
       for (const craft of [dock, carrier]) for (const z of [-22, -12, -1]) add(v2.set(0, 2.2, z).applyMatrix4(craft.userData.rest), z === -22 ? 7 : 4.5);
-      add(hole.position, 13);
+      add(hole.position, HOLE_SIZE * lerp(0.38, 0.10, squat));                    // the outer wisps of its disc may run on out of frame
       for (let i = 0; i < n; i++) add(planets[i].at, planets[i].r * (i === n - 1 ? 2.05 : 1.4));
-      for (let i = SEG; i <= (n + 1) * SEG; i += 8) add(route.p[i], 1.4);
+      for (let i = SEG; i <= (n + 1) * SEG; i += 8) add(route.p[i], 2);
       fit.at.addScaledVector(right, ((x0 + x1) / 2) * fit.dist).addScaledVector(up, ((y0 + y1) / 2) * fit.dist);
       fit.dist *= Math.max((x1 - x0) / (2 * roomX), (y1 - y0) / (2 * roomY));
     }
@@ -1787,8 +1954,12 @@ export async function createScene(canvas, { onCue } = {}) {
 
     // Hang the great body behind the system as seen from here, and light everything from its side.
     const place = BODIES[bodyKind], lx = lerp(place.right, -40, tall) * DEG, ly = lerp(place.up, 8, tall) * DEG;
-    bodyDir.copy(bk).negate().addScaledVector(right, Math.tan(lx)).addScaledVector(up, Math.tan(ly)).normalize();
-    sun.value.copy(bodyDir).multiplyScalar(0.55).addScaledVector(right, 0.80 * Math.sign(place.right)).addScaledVector(UP, 0.42).addScaledVector(bk, 0.38).normalize().multiplyScalar(5000);
+    v3.copy(bk).negate().addScaledVector(right, Math.tan(lx)).addScaledVector(up, Math.tan(ly)).normalize();
+    if (mode === 'bridge' || !sunPlaced) {                     // it must not slide about when a session changes the panels
+      sunPlaced = true;
+      bodyDir.copy(bk).negate().addScaledVector(right, lerp(lerp(place.at[0], -0.8, squat), -0.98, tall) * roomX).addScaledVector(up, lerp(place.at[1], -0.5, tall) * roomY).normalize();
+    }
+    sun.value.copy(v3).multiplyScalar(0.55).addScaledVector(right, 0.80 * Math.sign(place.right)).addScaledVector(UP, 0.42).addScaledVector(bk, 0.38).normalize().multiplyScalar(5000);
     const body = bodies[bodyKind];
     body.position.copy(bodyDir).multiplyScalar(1000);
     body.quaternion.setFromRotationMatrix(m4.lookAt(v2.set(0, 0, 0), body.position, UP)).multiply(q1.setFromAxisAngle(v2.set(0, 0, 1), bodyRoll));
@@ -1845,13 +2016,14 @@ export async function createScene(canvas, { onCue } = {}) {
   }
 
   // Keeping the camera out of the two ships. Their hangars do not count as inside.
-  const v4 = new THREE.Vector3(), girth = (z) => (z < -11 ? [10.6, 9.2, -5.4] : [5.2, 7.2, -2.6]);
+  const v4 = new THREE.Vector3(), SLEEK = [[10.6, 9.2, -5.4], [5.2, 7.2, -2.6]], ARMOURED = [[8.4, 10.8, -4.0], [10.2, 11.8, -7.8]];      // half-width, roof and floor, behind and ahead of the waist
+  const girth = (craft, z) => (craft.userData.armoured ? ARMOURED[z < -8.5 ? 0 : 1] : SLEEK[z < -11 ? 0 : 1]);
   const inTube = () => Math.abs(v4.x) < BAY.x - 0.3 && v4.y > -0.1 && v4.y < BAY.top - 0.2 && v4.z > 0.3 - BAY.deep;
   const inBay = (at) => [dock, carrier].some((craft) => { v4.copy(at).applyMatrix4(craft.userData.inverse); return inTube() && v4.z < 2.5; });
   function leaveHull(at) {
     for (const craft of [dock, carrier]) {
       v4.copy(at).applyMatrix4(craft.userData.inverse);
-      const [wide, roof, floor] = girth(v4.z);
+      const [wide, roof, floor] = girth(craft, v4.z);
       if (Math.abs(v4.x) > wide || v4.y > roof || v4.y < floor || v4.z < -28.5 || v4.z > 1.8 || inTube()) continue;
       const gaps = [wide - Math.abs(v4.x), roof - v4.y, v4.y - floor, 1.8 - v4.z, v4.z + 28.5], least = gaps.indexOf(Math.min(...gaps));
       if (least === 0) v4.x = (v4.x < 0 ? -1 : 1) * wide; else if (least === 1) v4.y = roof; else if (least === 2) v4.y = floor; else v4.z = least === 3 ? 1.8 : -28.5;
@@ -1882,7 +2054,7 @@ export async function createScene(canvas, { onCue } = {}) {
       if (d < least) at.addScaledVector(v1.divideScalar(d || 1), least - d);
     }
     v1.subVectors(at, hole.position);                          // and out of the gateway
-    if (v1.length() < 17) at.copy(hole.position).addScaledVector(v1.normalize(), 17);
+    if (v1.length() < HOLE_SIZE * 0.6) at.copy(hole.position).addScaledVector(v1.normalize(), HOLE_SIZE * 0.6);
     leaveHull(at);
   }
 
@@ -1897,7 +2069,8 @@ export async function createScene(canvas, { onCue } = {}) {
     camera.setViewOffset(W, H, (inset.right - inset.left) / 2, (inset.bottom - inset.top) / 2, W, H);
     camera.updateMatrixWorld();
     sky.position.copy(camera.position);
-    bodies[bodyKind].position.copy(bodyDir).multiplyScalar(1000).addScaledVector(v1.subVectors(camera.position, fit.at), -0.10);
+    bodies[bodyKind].position.copy(bodyDir).multiplyScalar(1000).addScaledVector(v1.subVectors(camera.position, fit.at), -0.10 / SUN_AWAY);
+    glare.position.copy(bodies[bodyKind].position);
   }
 
   // ---------- one frame ----------
@@ -1905,7 +2078,7 @@ export async function createScene(canvas, { onCue } = {}) {
   function update(dt) {
     const damp = (rate) => 1 - Math.exp(-Math.min(dt, 0.1) * rate);
     time.value += Math.min(dt, 0.1) * (mode === 'dim' && !shot ? 0.35 : 1);
-    Object.assign(fx, { streak: 0, stretch: 0, speed: 0, tunnel: 0, flash: 0, blur: 0, bloom: 0, engine: 0, fov: 0, fade: 1, kick: 0, hide: false, free: 0, crowd: 0, soft: 0, body: 1, bay: 1, jets: 0, stowed: false, red: 0 });
+    Object.assign(fx, { streak: 0, stretch: 0, speed: 0, tunnel: 0, flash: 0, blur: 0, bloom: 0, engine: 0, fov: 0, fade: 1, kick: 0, hide: false, free: 0, crowd: 0, soft: 0, body: 1, bay: 1, jets: 0, stowed: false, red: 0, shut: 0, spread: 0, heat: 0, dockShut: 0, dockCharge: 0, dockHeat: 0 });
     flashCol.setRGB(1, 1, 1);
     if (insetK < 1) {
       insetK = Math.min(1, insetK + dt / 0.6);
@@ -1970,12 +2143,13 @@ export async function createScene(canvas, { onCue } = {}) {
     trail.visible = !fx.hide && !fx.stowed;
     layers[1].visible = layers[2].visible = shells[0].visible = shells[1].visible = galaxies.visible = fx.tunnel < 0.5;
     bodyU.uA.value.copy(nebA.value); bodyU.uB.value.copy(nebB.value);
-    bodyU.uPower.value = fx.body * (focus && !shot ? 0.7 : 0.82);
-    bodies[bodyKind].visible = fx.tunnel < 0.5;
+    bodyU.uPower.value = fx.body * (focus && !shot ? 0.95 : 1.15);
+    bodies[bodyKind].visible = glare.visible = fx.tunnel < 0.5;
 
     const beat = t * 0.06;
-    dock.userData.wheel.rotation.z = beat;
-    carrier.userData.wheel.rotation.z = beat * 2 + spinUp;
+    driveRing.rotation.z = beat;
+    dressShip(freshShip, 1, fx.spread, fx.shut, fx.heat, dt, focus);
+    if (dock.userData.armoured) dressShip(spentShip, fx.dockCharge, fx.dockCharge, fx.dockShut, fx.dockHeat, dt, focus);
     dock.visible = !fx.hide;
     carrier.visible = !fx.hide || fx.free > 0;
     faceHole();
@@ -2076,7 +2250,7 @@ export async function createScene(canvas, { onCue } = {}) {
     px.value = (H * ratio) / (2 * Math.tan((camera.fov * DEG) / 2));
   }
 
-  let softness = 0, spinUp = 0;
+  let softness = 0;
 
   // Turn the gateway to the camera, keep its disc level in the world, and pick the traced view that fits.
   function faceHole() {
@@ -2097,7 +2271,7 @@ export async function createScene(canvas, { onCue } = {}) {
     const cycle = time.value / 23, n = Math.floor(cycle), k = (cycle - n) * 3.4, rnd = seeded(n + 900);
     comet.visible = !focus && !fx.hide && k < 1;
     if (!comet.visible) return;
-    const a0 = rnd() * TAU, high = lerp(0.12, 0.75, rnd()), go = rnd() < 0.5 ? 1 : -1, at = (u, out) => { const w = a0 + go * u * 0.8; return out.set(Math.sin(w) * 760, 760 * (high - u * 0.35), Math.cos(w) * 760); };
+    const a0 = rnd() * TAU, high = lerp(0.12, 0.75, rnd()), go = rnd() < 0.5 ? 1 : -1, at = (u, out) => { const w = a0 + go * u * 0.8; return out.set(Math.sin(w) * 1900, 1900 * (high - u * 0.35), Math.cos(w) * 1900); };
     at(k, cometU.uHead.value);
     at(k - 0.22, cometU.uTail.value);
     cometU.uPower.value = Math.sin(k * Math.PI) ** 2 * 0.8;
@@ -2200,7 +2374,7 @@ export async function createScene(canvas, { onCue } = {}) {
   function seatCrowd(goal) {
     const rnd = seeded(goal + 300);
     for (let i = 0; i < CROWD; i++) {
-      routeAt(goal - 0.40 * rnd() ** 1.4, v1, v2, v3);
+      routeAt(goal - 0.16 * rnd() ** 1.4, v1, v2, v3);
       c1.crossVectors(v3, v2).normalize();
       v1.addScaledVector(c1, (i % 2 ? 1 : -1) * (ROAD_W + lerp(0.35, 1.5, rnd()))).addScaledVector(v3, lerp(0.1, 0.9, rnd()));
       crowdGeo.attributes.position.setXYZ(i, v1.x, v1.y, v1.z);
@@ -2269,7 +2443,7 @@ export async function createScene(canvas, { onCue } = {}) {
       const next = payload && typeof payload === 'object' && payload.state ? normalise(payload.state) : state;
       if (next.systemIndex !== state.systemIndex || next.stages.length !== state.stages.length) adopt(next);
       const index = clamp(Math.ceil(next.position) - 1, 0, next.stages.length - 1), p = planets[index], goal = index + 1;
-      const start = shipPos > goal - 0.03 || shipPos < index ? goal - 0.4 : Math.max(shipPos, goal - 0.55);
+      const start = shipPos > goal - 0.03 || shipPos < index ? goal - 0.16 : Math.max(shipPos, goal - 0.22);
       const lane = LANES.get(next.stages[index].lane);
       p.reveal.value = 0;                                      // even if the host has already lit it
       seatCrowd(goal);
@@ -2298,12 +2472,12 @@ export async function createScene(canvas, { onCue } = {}) {
       };
     },
 
-    // The rider boards the ship at the last planet; it turns, dives through the gateway, and comes to rest at
-    // the start of the next system.
+    // The rider boards the horizon ship; its doors shut, its field comes up, it dives through the gateway, and
+    // it comes to rest at the start of the next system, spent.
     jump(payload) {
       const next = payload && typeof payload === 'object' && payload.state ? normalise(payload.state)
-        : normalise({ systemIndex: state.systemIndex + 1, stages: state.stages.map(() => ({ done: false })), position: 0, trail: state.trail });
-      const CROSS = 4.2, EXIT = 6.4, END = 8.9, first = Math.max(shipPos, route.n - 0.25);
+        : normalise({ systemIndex: state.systemIndex + 1, stages: state.stages.map(() => ({ done: false })), position: 0, trail: state.trail, lap: state.lap + (state.systemIndex === 3 ? 1 : 0) });
+      const CROSS = 4.7, EXIT = 6.9, END = 9.4, first = Math.max(shipPos, route.n - 0.25);
       const mid = new THREE.Vector3(), start = new THREE.Vector3(), goal = new THREE.Vector3(), arm = new THREE.Vector3(), turned = new THREE.Quaternion(), rest = new THREE.Quaternion();
       let swapped = false;
       carrier.userData.rest.decompose(start, rest, arm);
@@ -2315,15 +2489,16 @@ export async function createScene(canvas, { onCue } = {}) {
         cues: [[0, 'jump:charge'], [CROSS, 'jump:tunnel'], [EXIT, 'jump:exit', () => { swapped = true; builtKey = ''; adopt(next); heavy = true; shipScale = BRIDGE_RIDER; }], [END, 'jump:end']],
         frame(t) {
           if (swapped) {
-            const late = 85 * (1 - outCubic((t - EXIT) / 1.75)), settled = ease((t - 7.15) / 1.6), rush = 1 - smooth(EXIT, 7.3, t);
-            shipPos = state.position - (state.position < 0.01 ? 0.45 * (1 - smooth(7.7, 8.8, t)) : 0);
-            fx.stowed = t < 7.6;
+            const late = 85 * (1 - outCubic((t - EXIT) / 1.75)), settled = ease((t - EXIT - 0.75) / 1.6), rush = 1 - smooth(EXIT, EXIT + 0.9, t);
+            shipPos = state.position - (state.position < 0.01 ? 0.45 * (1 - smooth(EXIT + 1.3, EXIT + 2.4, t)) : 0);
+            fx.stowed = t < EXIT + 1.2;
             placeShip();
             parkShips(late);
-            fx.bay = smooth(7.3, 8.0, t); fx.jets = (1 - smooth(6.9, 8.2, t)) * 1.5;
+            fx.bay = smooth(EXIT + 0.9, EXIT + 1.5, t); fx.jets = (1 - smooth(EXIT + 0.5, EXIT + 1.6, t)) * 1.5;
+            fx.dockShut = 1 - smooth(EXIT + 0.7, EXIT + 1.35, t); fx.dockCharge = 1 - smooth(EXIT + 0.45, EXIT + 1.7, t); fx.dockHeat = (1 - smooth(EXIT + 0.6, EXIT + 2.3, t)) ** 1.5;
             bridgePose(a, 1);
             // Stand by the berth as it slides in, then rise to the whole tour.
-            b.p.set(lerp(-19, -15, smooth(EXIT, 8, t)), 5.5, 15).applyMatrix4(dock.userData.rest);
+            b.p.set(lerp(-19, -15, smooth(EXIT, EXIT + 1.6, t)), 5.5, 15).applyMatrix4(dock.userData.rest);
             look(b, c3.set(0, 1.5, -8).applyMatrix4(dock.matrixWorld), 58);
             mixPose(now, b, a, settled);
             now.p.y += Math.sin(settled * Math.PI) * 5;
@@ -2331,7 +2506,7 @@ export async function createScene(canvas, { onCue } = {}) {
             fx.streak = rush; fx.stretch = rush * 1.2; fx.speed = rush * 260; fx.blur = rush * 0.10;
             return;
           }
-          const aboard = smooth(0, 1.5, t), swing = ease((t - 1.35) / 1.5), dive = clamp((t - 1.7) / (CROSS - 1.7), 0, 1) ** 2.6, inside = smooth(CROSS - 0.04, CROSS + 0.14, t);
+          const aboard = smooth(0, 1.5, t), swing = ease((t - 1.75) / 1.5), dive = clamp((t - 2.2) / (CROSS - 2.2), 0, 1) ** 2.6, inside = smooth(CROSS - 0.04, CROSS + 0.14, t);
           shipPos = lerp(first, route.n + 0.93, aboard);
           shipScale = BRIDGE_RIDER;
           placeShip();
@@ -2345,20 +2520,20 @@ export async function createScene(canvas, { onCue } = {}) {
           carrier.scale.set(1 - dive * 0.45, 1 - dive * 0.45, 1 + dive * 1.6);
           carrier.position.copy(mid).sub(arm.set(0, 2, -12).applyQuaternion(carrier.quaternion));
           carrier.updateMatrixWorld();
-          spinUp += swing * 0.12 + dive * 0.4;
-          fx.bay = 1 - smooth(1.2, 1.7, t); fx.jets = swing * 0.8 + dive * 2;
+          fx.bay = 1 - smooth(1.4, 1.9, t); fx.jets = swing * 0.8 + dive * 2;
+          fx.shut = smooth(1.35, 1.85, t); fx.spread = ease((t - 1.8) / 1.1); fx.heat = smooth(3.4, CROSS, t);      // sealed, shielded, and only then the dive
           // Beside the bay, then falling in behind.
-          a.p.set(9.5, 3.4, 10.5).applyMatrix4(carrier.userData.rest);
+          a.p.set(lerp(9.5, 19, smooth(1.3, 2.4, t)), lerp(3.4, 5.5, smooth(1.3, 2.4, t)), lerp(10.5, 16, smooth(1.3, 2.4, t))).applyMatrix4(carrier.userData.rest);      // back off as the bow comes round
           look(a, c3.copy(start).lerp(shipAt, 0.45 * (1 - swing)), 50);
           c1.subVectors(goal, start).normalize();
           b.p.copy(mid).addScaledVector(c1, -lerp(35, 52, dive)).addScaledVector(UP, lerp(9, 11, dive));
           look(b, c3.copy(mid).lerp(goal, lerp(0.35, 0.8, dive)), lerp(50, 74, dive));
-          mixPose(a, a, b, ease((t - 1.5) / 1.5));
+          mixPose(a, a, b, ease((t - 2.1) / 1.5));
           mixPose(now, from, a, ease(t / 0.95));
-          const pull = smooth(2.6, CROSS, t);
+          const pull = smooth(3.1, CROSS, t);
           fx.streak = pull ** 2 * 1.1; fx.stretch = pull ** 2 * 1.9; fx.speed = 20 + pull ** 2 * 260;
           fx.blur = pull ** 3 * 0.12 * (1 - inside * 0.6);
-          fx.red = smooth(3.0, CROSS - 0.1, t) * 0.75 * (1 - smooth(CROSS, CROSS + 0.7, t));
+          fx.red = smooth(3.5, CROSS - 0.1, t) * 0.75 * (1 - smooth(CROSS, CROSS + 0.7, t));
           fx.fade = 1 - bump(t, CROSS, 0.13, 0.10) * 0.96;      // the horizon itself is dark
           fx.hide = inside > 0.5;
           fx.free = inside > 0.5 ? Math.max(0.01, ease((t - CROSS) / (EXIT - CROSS))) : 0;
@@ -2497,13 +2672,34 @@ export async function createScene(canvas, { onCue } = {}) {
     orbit.toPan.clampLength(0, focusAt === null ? fit.dist * 0.75 : planets[focusAt].r * 2);
   }
 
-  // Zoom, keeping whatever is under (x, y) where it is on the way in, and drifting home on the way out.
+  const nearest = () => CLOSEST / Math.max(CLOSEST, fit.dist);
+
+  // How far away, along the view, is the part of the road or the planet nearest to a point on screen?
+  function depthUnder(x, y) {
+    let depth = 0, least = Infinity;
+    const e = camera.projectionMatrix.elements, consider = (p, r) => {
+      v1.copy(p).applyMatrix4(camera.matrixWorldInverse);
+      if (v1.z > -1) return;
+      const px1 = ((v1.x * e[0] + v1.z * e[8]) / -v1.z * 0.5 + 0.5) * W, py = (0.5 - (v1.y * e[5] + v1.z * e[9]) / -v1.z * 0.5) * H, off = Math.max(0, Math.hypot(px1 - x, py - y) - (e[5] * r * H) / 2 / -v1.z);
+      if (off < least - 2 || (off < least + 2 && -v1.z < depth)) { least = Math.min(least, off); depth = -v1.z; }
+    };
+    for (let i = 0; i < route.n; i++) consider(planets[i].at, planets[i].r);
+    for (let i = SEG; i <= (route.n + 1) * SEG; i += 6) consider(route.p[i], 1);
+    return depth;
+  }
+
+  // Zoom towards whatever is under (x, y) on the way in, and drift home on the way out.
   function zoomBy(k, x, y) {
-    const was = orbit.toZoom, far = Math.min(ZOOM_FAR, Math.max(4, 700 / Math.max(1, fit.dist)));
-    orbit.toZoom = clamp(was * k, focusAt === null ? ZOOM_NEAR : 0.3, focusAt === null ? far : 3);
-    const f = orbit.toZoom / was, box = canvas.getBoundingClientRect();
-    if (f < 1 && Number.isFinite(x)) slide(-(x - box.left - (inset.left + W - inset.right) / 2) * (1 / f - 1), -(y - box.top - (inset.top + H - inset.bottom) / 2) * (1 / f - 1));
-    else if (f > 1) orbit.toPan.multiplyScalar(1 / f);
+    const was = orbit.toZoom;
+    orbit.toZoom = clamp(was * k, focusAt === null ? nearest() : 0.3, focusAt === null ? ZOOM_FAR : 3);
+    const f = orbit.toZoom / was, box = canvas.getBoundingClientRect(), e = camera.matrixWorld.elements;
+    if (f < 1 && Number.isFinite(x)) {
+      const px1 = x - box.left, py = y - box.top, away = reach() * was, depth = focusAt === null ? clamp(depthUnder(px1, py) || away, away * 0.4, away * 2.2) : away;
+      const unit = (2 * Math.tan((FOV * DEG) / 2) * depth) / Math.max(1, H), dx = (px1 - (inset.left + W - inset.right) / 2) * unit, dy = -(py - (inset.top + H - inset.bottom) / 2) * unit;
+      v2.set(e[0], e[1], e[2]).multiplyScalar(dx).addScaledVector(v1.set(e[4], e[5], e[6]), dy).addScaledVector(v1.set(e[8], e[9], e[10]), away - depth);
+      orbit.toPan.addScaledVector(v2, 1 - f);
+      orbit.toPan.clampLength(0, focusAt === null ? fit.dist * 0.75 : planets[focusAt].r * 2);
+    } else if (f > 1) orbit.toPan.multiplyScalar(1 / f);
   }
 
   function onDown(e) {

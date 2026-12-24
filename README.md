@@ -4,7 +4,7 @@ By Al-Hussein Abutaleb, with Claude.
 
 A focus app for people who start too many things. Every open thread of work and life sits in one of four lanes, only one thread may be live per lane, and finishing a thread wins a stage on a 3D space voyage in which each solar system is a cycling grand tour.
 
-![Stage win: the rider reaches a planet and it lights up in the lane colour](screenshots/stage-win.jpg)
+![The horizon ship: armoured and shielded, waiting at the sixth planet in front of the black hole](screenshots/horizon-ship.jpg)
 
 ## What is a thread?
 
@@ -26,7 +26,7 @@ The number on the home screen is **threads finished this week**. That is the mea
 |---|---|
 | ![The bridge: the solar system, the stats and the four lanes](screenshots/bridge.jpg) | ![A focus session: a calm chase shot with the clock](screenshots/session.jpg) |
 
-![Through the event horizon: a tour is won and the carrier arrives in the next system](screenshots/jump.jpg)
+![Through the event horizon: the horizon ship, shield up, on its way to the next system](screenshots/jump.jpg)
 
 The screenshots use invented sample threads.
 
@@ -39,7 +39,7 @@ The screenshots use invented sample threads.
 - **Focus sessions:** any length from 20 minutes on a live thread, after naming one concrete step. A "stuck" button shrinks the step to a 10-minute version.
 - **Rewards follow real progress:** 1 XP per focused minute, a larger award for finishing. Nothing is earned by opening the app, capturing ideas or parking.
 - **Streak with slack:** planned rest days never break it, and a "puncture kit" earned every 7 days absorbs one missed day.
-- **The voyage:** one finished thread, from any lane, moves the rider one planet. Six planets make a solar system, because at one or two finished threads a week six is about a month. The size of the finished thread sets the stage type (S sprint, M hilly, L mountain). At the sixth planet a carrier ship takes the rider through a black hole into the next system. There are four systems (rocky worlds, gas giants, ice worlds, molten worlds), then a new voyage begins.
+- **The voyage:** one finished thread, from any lane, moves the rider one planet. Six planets make a solar system, because at one or two finished threads a week six is about a month. The size of the finished thread sets the stage type (S sprint, M hilly, L mountain). At the sixth planet a horizon ship, a different craft from the one that brought the rider and built for the crossing, takes the rider through a black hole into the next system. There are four systems (rocky worlds, gas giants, ice worlds, molten worlds), then a new voyage begins.
 
 ## The evidence behind the design
 

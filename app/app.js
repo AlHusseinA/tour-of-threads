@@ -115,7 +115,7 @@ for (const type of ['pointerdown', 'keydown', 'focusout', 'wheel']) document.add
 // ---------- film moments ----------
 function voyageState() {
   const v = core.voyage(S.meta);
-  return { systemIndex: v.systemIndex, stages: v.stages, position: v.position, focusing: !!session, trail: settings().trail };
+  return { systemIndex: v.systemIndex, lap: v.lap, stages: v.stages, position: v.position, focusing: !!session, trail: settings().trail };
 }
 function onCue(name) {
   if (CUE_SOUND[name]) audio.sfx(CUE_SOUND[name]);
@@ -543,7 +543,7 @@ async function finishNow(id) {
   const after = voyageState();
   // On a tour win the data has already moved to the next system; the arrival still happens in the one just completed.
   const arriveState = tour
-    ? { ...after, systemIndex: before.systemIndex, position: core.STAGES_PER_SYSTEM, stages: S.meta.stageLog.slice(-core.STAGES_PER_SYSTEM).map((st) => ({ done: true, type: st.type, lane: st.lane })) }
+    ? { ...after, systemIndex: before.systemIndex, lap: before.lap, position: core.STAGES_PER_SYSTEM, stages: S.meta.stageLog.slice(-core.STAGES_PER_SYSTEM).map((st) => ({ done: true, type: st.type, lane: st.lane })) }
     : after;
   if (scene && settings().cinematics) {
     await film('arrive', { state: arriveState }, {
@@ -551,7 +551,7 @@ async function finishNow(id) {
     });
     if (tour) {
       hideCard();
-      await film('jump', { state: after }, { 'jump:exit': () => { flash(); showCard(voyageDone ? 'Voyage complete · a new one begins' : 'Through the event horizon', core.tourName(after.systemIndex), 'A system of ' + core.SYSTEMS[after.systemIndex].theme + '. Stage 1 of ' + core.STAGES_PER_SYSTEM); } });
+      await film('jump', { state: after }, { 'jump:charge': () => { setTimeout(() => { if (filming) audio.sfx('beam'); }, 1900); }, 'jump:exit': () => { flash(); showCard(voyageDone ? 'Voyage complete · a new one begins' : 'Through the event horizon', core.tourName(after.systemIndex), 'A system of ' + core.SYSTEMS[after.systemIndex].theme + '. Stage 1 of ' + core.STAGES_PER_SYSTEM); } });
       if (filming) await new Promise((r) => setTimeout(r, 1200));
     }
     hold = false;
@@ -750,7 +750,7 @@ function openGuide() {
     item('Four lanes, one live thread in each', 'Work, Career, Learning & projects, Life. Everything else in a lane is parked and ranked. To switch, you park the live thread with a one-line resume note, so your head can let go of it.'),
     item('What moves you to the next planet', 'Finishing one thread, from any lane. Not all four lanes: one finished thread is one planet. Focus minutes carry the rider along the road, up to nine tenths of the way, and pressing Finish on a live thread lands you there.'),
     item('Why a tour has six stages', 'Six planets make a tour because, at one or two finished threads a week, six is about a month. So each solar system is roughly a month of finishing: far enough to mean something, near enough to see the end from the start.'),
-    item('The voyage', 'You ride out of the ship that brought you. At the sixth planet a carrier is waiting, and it takes you through the black hole at the end of the road into the next system. There are four: rocky worlds, gas giants, ice worlds and molten worlds. After the fourth the voyage is complete, and a new one begins.'),
+    item('The voyage', 'You ride out of the ship that brought you. The ship that brought you stays behind. At the sixth planet a different one is waiting: a horizon ship, armoured and shielded for one crossing, and it takes you through the black hole at the end of the road into the next system. There are four: rocky worlds, gas giants, ice worlds and molten worlds. After the fourth the voyage is complete, and a new one begins.'),
     item('The size of a thread shapes its planet', 'S is a sprint stage, M a hilly stage, L a mountain stage. Sprint and mountain wins are counted separately, like the green and polka-dot jerseys.'),
     item('The idea bay', 'New ideas are welcome, but not today. Capture one in a line and it is locked for 3 days. If it still matters then, it can join a lane. Something another person needs by a real deadline can skip the lock.'),
     item('Focus sessions', 'Name one concrete step, choose any length from ' + MIN_SESSION + ' minutes, and launch. Only focused minutes and finished threads earn XP. A session of 10 minutes or more keeps the daily streak alive.')),
