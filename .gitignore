@@ -1,0 +1,7 @@
+# Planning documents: they carry the owner's name and a first-person account of why the app was built.
+# Delete this line if you want them public.
+docs/
+
+node_modules/
+.DS_Store
+*.log
