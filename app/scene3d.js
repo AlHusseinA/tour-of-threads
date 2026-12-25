@@ -5,6 +5,9 @@
 // changing system repaints them in place. Nebula and planet surfaces are baked to textures when a
 // system is built; per-frame shaders only sample those.
 //
+// The rider, the ships and the far sky also exist as assets built with Blender (see blender/). They are loaded
+// from ./assets/ and take the place of the shapes drawn here; whatever does not load keeps its drawn version.
+//
 // Frame order: advance state -> pose the ship -> pose the camera -> write uniforms -> render passes.
 
 import * as THREE from 'three';
@@ -15,6 +18,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
 const SPACE = '#0b0a1f', INK = '#f4f1ff', WHITE = '#ffffff';
 const YELLOW = '#ffd23f', GREEN = '#3ddc84', RED = '#ff4d6d', CYAN = '#4cc9f0', VIOLET = '#8f7bff';
@@ -38,6 +42,10 @@ const LOOKS = [
 // `at` is where it hangs in the establishing shot, as a fraction of the way from the middle to the edge of the
 // clear part of the window; `right` and `up` set the direction its light comes from, which is staged.
 const BODIES = { giant: { right: -25, up: 27, half: 40, at: [-0.60, 0.50] }, binary: { right: -15, up: 17, half: 31, at: [-0.46, 0.50] } };
+
+// Systems whose far sky is the panorama rendered in Blender (./assets/sky-N.jpg). None by default: set side by
+// side, none was clearly better than the painted nebula from every view. To try them all: new Set([0, 1, 2, 3]).
+const PANORAMAS = new Set([]);
 
 const TIERS = {
   high: { dpr: 2, samples: 4, bloom: 1, points: 1, sky: 4096, hole: 2048, map: 1536 },
@@ -720,6 +728,86 @@ const FIELD_FS = /* glsl */`
     gl_FragColor = vec4(col * uField, 1.);
   }`;
 
+// Modelled assets. Colour, relief and surface (r = occlusion, g = roughness, b = metal, or for the rider how much
+// of the trail's colour a spot takes) come from their textures; light comes from the sun and from the sky itself.
+const MODEL_VS = /* glsl */`
+  varying vec3 vN, vW, vO; varying vec2 vUv; varying float vJersey, vShine;
+  #ifdef RIGGED
+  attribute vec4 _rig; uniform mat4 uBones[8];
+  #else
+  uniform vec3 uShift;                                         // from the part's own centre to the ship's
+  #endif
+  void main(){
+    vec4 p = vec4(position, 1.); vec3 n = normal; vJersey = vShine = 0.; vO = position; vUv = uv;
+    #ifdef RIGGED
+    mat4 a = uBones[int(_rig.x + .5)], b = uBones[int(_rig.y + .5)]; float w = _rig.z / 255.;
+    p = mix(a * p, b * p, w); n = mix(mat3(a) * n, mat3(b) * n, w); vJersey = step(.5, _rig.x) * step(_rig.x, 1.5); vShine = _rig.w;
+    #else
+    vO += uShift;
+    #endif
+    vN = normalize(mat3(modelMatrix) * n); vec4 q = modelMatrix * p; vW = q.xyz; gl_Position = projectionMatrix * viewMatrix * q;
+  }`;
+const MODEL_FS = /* glsl */`
+  uniform mat4 modelMatrix; uniform sampler2D tColour, tRelief, tSurface, uSky; uniform vec3 uStarCol, uSun; uniform float uTime, uSkyOn; varying vec3 vN, vW, vO; varying vec2 vUv; varying float vJersey, vShine;
+  #ifdef RIGGED
+  uniform vec3 uTrail[5], uGlowCol; uniform int uJersey;
+  #else
+  uniform float uBay, uSoot, uHeat; ${NOISE}
+  #endif
+  vec3 heaven(vec3 d, float blur){
+    vec3 plain = mix(vec3(.010, .010, .022), vec3(.045, .045, .085), smoothstep(-.4, .9, d.y));
+    vec3 seen = textureLod(uSky, vec2(fract(atan(d.z, -d.x) / 6.2831853), 1. - acos(clamp(d.y, -1., 1.)) / 3.14159265), blur * 7.5).rgb;
+    return mix(plain, seen * 1.6 + plain * .5, uSkyOn);
+  }
+  void main(){
+    vec4 base = texture2D(tColour, vUv); vec3 s = texture2D(tSurface, vUv).rgb, bump = texture2D(tRelief, vUv).xyz * 2. - 1.;
+    vec3 g = normalize(vN), V = normalize(cameraPosition - vW), L = normalize(uSun - vW); float flip = gl_FrontFacing ? 1. : -1.; g *= flip;
+    vec3 px = dFdx(vW), py = dFdy(vW); vec2 tx = dFdx(vUv), ty = dFdy(vUv); vec3 a = cross(py, g), b = cross(g, px), T = a * tx.x + b * ty.x, B = a * tx.y + b * ty.y;
+    float size = max(dot(T, T), dot(B, B)); size = size > 0. ? inversesqrt(size) : 0.; vec3 n = normalize(T * bump.x * size - B * bump.y * size + g * bump.z);
+    vec3 alb = base.rgb; float ao = s.r, rough = clamp(s.g, .05, 1.), metal = s.b;
+    #ifdef RIGGED
+    metal = 0.; vec3 dye = uTrail[0];
+    if (vJersey > .5 && uJersey > 0) {                                     // the climber's spots, or a champion's bands
+      vec2 q = vec2(vO.x, vO.y * .57 + vO.z * .82);
+      if (uJersey == 1) { vec2 c = q / vec2(.058, .050); c.x += mod(floor(c.y), 2.) * .5; dye = mix(vec3(.60), uTrail[0], smoothstep(.36, .32, length(fract(c) - .5))); }
+      else { float k = (q.y - .775) / .017; dye = k > 0. && k < 5. ? uTrail[int(k)] : vec3(.60); }
+    }
+    alb *= mix(vec3(1.), dye, s.b);
+    #else
+    float burn = vn(vec3(vO.xy * .55, vO.z * .16) + 4.), streak = vn(vec3(vO.xy * 2.6, vO.z * .22)), prow = exp(min(vO.z + 1., 0.) * .16), dirt = uSoot * smoothstep(.10, .70, burn * .65 + streak * .35) * (.62 + .34 * prow);
+    alb = mix(alb, vec3(.020, .017, .018) + alb * .10, dirt); alb = mix(alb, vec3(.26, .24, .23) * (.6 + alb), uSoot * smoothstep(.52, .95, burn) * smoothstep(.35, .8, streak) * .30);
+    rough = mix(rough, .92, dirt); metal *= 1. - dirt * .85;
+    float within = step(abs(vO.x), 2.80) * step(-.40, vO.y) * step(vO.y, 4.45) * step(-11.7, vO.z) * step(vO.z, .3 + vO.y * .25);
+    #endif
+    float key = max(dot(n, L), 0.) * smoothstep(-.12, .10, dot(g, L)), ndv = clamp(dot(n, V), .001, 1.), top = .5 + .5 * n.y; vec3 H = normalize(L + V), sun = mix(vec3(1.), uStarCol, .40);
+    #ifndef RIGGED
+    key *= 1. - .92 * within;
+    #else
+    key = mix(key, max(dot(n, L) * .75 + .25, 0.) * smoothstep(-.35, .15, dot(g, L)), .55);                // cloth and skin let light round the edge
+    #endif
+    float a2 = rough * rough; a2 *= a2; float ndh = max(dot(n, H), 0.), k = ndh * ndh * (a2 - 1.) + 1., shine = min(a2 / (3.1416 * k * k), 24.) * .25 / max(mix(ndv * max(dot(n, L), .0) * 4., 1., .5), .1);
+    vec3 f0 = mix(vec3(.04), alb, metal), fres = f0 + (max(vec3(1. - rough), f0) - f0) * pow(1. - ndv, 5.), body = alb * (1. - metal * .85), R = reflect(-V, n);
+    float open = clamp(pow(ndv + ao, exp2(-12. * rough - 1.)) - 1. + ao, 0., 1.);
+    vec3 col = body * (vec3(.060, .062, .105) + .125 * top + heaven(n, 1.) * 1.2) * ao * AMBIENT;
+    col += body * key * 1.22 * sun * mix(1., ao, .35) + sun * min(shine, 6.) * fres * key * 1.5;
+    col += heaven(R, rough) * fres * open * 3.4 + fres * open * smoothstep(.18, .34, R.y) * smoothstep(.78, .44, R.y) * (1. - rough) * vec3(.30, .32, .48);      // sky, and one soft lamp overhead
+    float rim = pow(1. - clamp(dot(g, V), 0., 1.), 3.); col += rim * ao * (.04 + .42 * smoothstep(-.4, .6, dot(g, L))) * uStarCol * RIM;
+    #ifdef RIGGED
+    if (vShine > 1.5) col = base.rgb * 1.5; else if (vShine > .5) col = mix(vec3(1.), uGlowCol * 1.4, .92) * 1.25;
+    #else
+    vec3 lamp = vec3(0., 3.4, -4.6) - vO; col += alb * within * ao * vec3(1., .78, .50) * uBay * (.40 + 5.5 * max(dot(n, normalize(mat3(modelMatrix) * lamp)), 0.) / (3. + dot(lamp, lamp)));
+    float spill = exp(-length(vO - vec3(0., 1.6, -.8)) * .55) * (1. - within); col += alb * vec3(1., .8, .5) * spill * uBay * .45;
+    col += vec3(1., .26, .05) * uHeat * (1. - within) * prow * (prow * prow * (.10 + 1.15 * smoothstep(.25, .85, burn * .5 + streak * .5)) + (1. - ao) * 1.2);
+    #endif
+    gl_FragColor = vec4(col, 1.);
+  }`;
+
+// The far sky: the painted nebula of the system, fading over to its panorama once that has arrived.
+const SKY_FS = /* glsl */`
+  uniform sampler2D uNebula, uPanorama; uniform float uMix, uLight; varying vec2 vUv;
+  void main(){ vec3 c = uMix < 1. ? texture2D(uNebula, vUv).rgb : vec3(0.); if (uMix > 0.) c = mix(c, texture2D(uPanorama, vUv).rgb * 1.15, uMix); gl_FragColor = vec4(c * uLight, 1.); }`;
+const SKY_VS = /* glsl */`varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }`;
+
 // Race furniture. aGlow parts wait in dim violet and take the leg's colour once the rider has passed.
 const POST_VS = /* glsl */`
   attribute float aGlow, aAt; attribute vec2 aPips; varying vec3 vN, vW, vCol; varying float vGlow, vAt;
@@ -1304,14 +1392,17 @@ export async function createScene(canvas, { onCue } = {}) {
     holeMaps.forEach((map, i) => { map.setSize(size, size); holeBake.uniforms.uHit.value = i; bake(holeBake, map); });
   }
 
-  const nebula = mesh(own(new THREE.SphereGeometry(2000, 48, 32)), own(new THREE.MeshBasicMaterial({
-    map: nebulaMap.texture, side: THREE.BackSide, depthWrite: false, depthTest: false, fog: false })), sky, -10);
+  const blank = own(new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1));
+  blank.needsUpdate = true;
+  const skyU = { uNebula: { value: nebulaMap.texture }, uPanorama: { value: blank }, uMix: { value: 0 }, uLight: { value: 1 } };
+  const nebula = mesh(own(new THREE.SphereGeometry(2000, 48, 32)), material(SKY_VS, SKY_FS, skyU, { side: THREE.BackSide, depthWrite: false, depthTest: false }), sky, -10);
   // Two shells of nearer gas around the system. They stay put while the backdrop travels with the camera.
   const shells = [[3900, 0, 0.8], [2500, 2.1, 1]].map(([radius, turn, power]) => {
     const m = mesh(nebula.geometry, own(new THREE.MeshBasicMaterial({ map: wispMap.texture, side: THREE.BackSide, transparent: true, depthWrite: false,
       blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, opacity: power })), scene, turn ? -6 : -7);
     m.scale.setScalar(radius / 2000);
     m.rotation.set(turn * 0.2, turn, 0);
+    m.userData.power = power;
     return m;
   });
 
@@ -1468,8 +1559,8 @@ export async function createScene(canvas, { onCue } = {}) {
   });
   const arrival = new THREE.Group();
   dock.add(arrival);
-  mesh(own(starship()), hullMat, arrival);
-  const driveRing = mesh(own(driveWheel()), hullMat, arrival);
+  const drawnArrival = [mesh(own(starship()), hullMat, arrival)], driveRing = mesh(own(driveWheel()), hullMat, arrival);
+  drawnArrival.push(driveRing);
   driveRing.position.set(0, 1.9, -21.2);
   for (const x of [-9.4, 9.4]) lampAt(arrival, x, -0.2, -27.5, 2.6, '#8fd0ff', jets);
 
@@ -1478,11 +1569,12 @@ export async function createScene(canvas, { onCue } = {}) {
     const group = new THREE.Group(), u = { ...hullUniforms, uCharge: { value: craft === carrier ? 1 : 0 }, uSoot: { value: craft === carrier ? 0 : 1 }, uHeat: { value: 0 }, uJets: jets }, power = { value: 0 };
     craft.add(group);
     const mat = material(HULL_VS, ARMOUR_FS, u, { vertexColors: true, side: THREE.DoubleSide }), fieldU = { uTime: time, uField: { value: 0 }, uSpread: { value: 0 } };
-    mesh(armourGeo, mat, group);
+    const drawn = [mesh(armourGeo, mat, group)];
     const ring = mesh(ringGeo2, mat, group), doors = [-1, 1].map((s, i) => { const m = mesh(doorGeo[i], mat, group); m.position.set(s * 2.76, 2.03, -1.75); return m; });
     ring.position.set(0, MID_Y, RING_Z);
     const lamps = [-1.75, 1.75].map((x) => lampAt(group, x, 2.0, -22.4, 4.2, '#ffa050', power));
-    return { group, u, ring, doors, lamps, power, turn: 0, field: mesh(fieldGeo, material(FIELD_VS, FIELD_FS, fieldU, ADD), group, 5), fieldU };
+    drawn.push(ring, ...doors);
+    return { group, u, mat, drawn, ring, doors, lamps, power, turn: 0, field: mesh(fieldGeo, material(FIELD_VS, FIELD_FS, fieldU, ADD), group, 5), fieldU };
   });
   // Set how alive a horizon ship is: charge 0..1, how far its field has spread, how far its doors are shut, prow heat.
   function dressShip(s, charge, spread, shut, heat, dt, quiet) {
@@ -1498,6 +1590,9 @@ export async function createScene(canvas, { onCue } = {}) {
     s.power.value = charge * jets.value;
     for (const l of s.lamps) l.visible = charge > 0.02;
   }
+  // Modelled ships and rider, once they have loaded.
+  let rider = null;
+  const lentSky = { uSky: { value: nebulaMap.texture }, uSkyOn: { value: 0 } };
   const bayLamps = [dock, carrier].map((craft) => lampAt(craft, 0, 2.0, 0.6, 6.5, '#ffcf8a', { value: 0.16 }));
 
   // ---------- rider ----------
@@ -1506,7 +1601,9 @@ export async function createScene(canvas, { onCue } = {}) {
   scene.add(ship);
   const flameCol = { value: lin(YELLOW) }, engine = { value: 0.4 };
   const riderMat = material(RIDER_VS, RIDER_FS, { uStarCol: starCol, uSun: sun, uGlow: { value: 1.25 }, uGlowCol: flameCol }, { vertexColors: true, side: THREE.DoubleSide });
-  const part = (geometry, x = 0, y = 0, z = 0) => { const m = mesh(geometry, riderMat, ship); m.position.set(x, y, z); return m; };
+  const drawnRider = new THREE.Group();
+  ship.add(drawnRider);
+  const part = (geometry, x = 0, y = 0, z = 0) => { const m = mesh(geometry, riderMat, drawnRider); m.position.set(x, y, z); return m; };
   part(own(bikeFrame()));
   const crank = part(own(crankSet()), 0, RIG.bbY, RIG.bbZ), wheelGeo = own(bikeWheel());
   const wheels = [part(wheelGeo, 0, WHEEL_R, RIG.rear), part(wheelGeo, 0, WHEEL_R, RIG.front)];
@@ -1530,7 +1627,164 @@ export async function createScene(canvas, { onCue } = {}) {
     }
     torso.rotation.set(Math.cos(turnOf * 2) * 0.006, 0, Math.sin(turnOf) * 0.022);
     torso.position.y = RIG.hipY + Math.cos(turnOf * 2) * 0.003;
+    if (rider) rider.pose();
   }
+
+  // ---------- assets built with Blender ----------
+
+  const loader = new GLTFLoader(), asset = (name) => new URL(`./assets/${name}`, import.meta.url).href;
+  const kept = [];                                             // what the assets own: geometry and textures
+
+  // Textures and shader for a loaded model. `extra` holds the uniforms only this kind of model has.
+  function modelMaterial(source, extra, defines) {
+    const { map, normalMap, roughnessMap } = source;
+    if (!map || !normalMap || !roughnessMap) throw new Error('the model has no textures');
+    for (const t of [map, normalMap, roughnessMap]) { t.anisotropy = 4; kept.push(t); }
+    const m = material(MODEL_VS, MODEL_FS, { tColour: { value: map }, tRelief: { value: normalMap }, tSurface: { value: roughnessMap }, uStarCol: starCol, uSun: sun, uTime: time, ...lentSky, ...extra }, { side: THREE.DoubleSide });
+    m.defines = { AMBIENT: '1.', RIM: '.6', ...defines };
+    source.dispose();
+    return m;
+  }
+
+  // The same shader and textures again, with some values of its own.
+  function twin(m, uniforms) {
+    const t = material(m.vertexShader, m.fragmentShader, { ...m.uniforms, ...uniforms }, { side: m.side });
+    t.defines = m.defines;
+    return t;
+  }
+
+  // The parts of a model that shine, by the name of their material: how they behave (see ARMOUR_FS) and their colour.
+  const SHINE = { Seam: [2, '#ff8a35'], Engine: [4, '#ffb070'], Ring_violet: [3, '#8f7bff'], Ring_cyan: [3, '#7fd8ff'], Ring_ice: [3, '#a9c8ff'], Lamp_yellow: [1, YELLOW], Lamp_cyan: [1, CYAN], Lamp_warm: [1, '#ffe3b4'],
+    Lamp_window: [1, '#ffcf8c'], Lamp_ice: [1, '#a8e2ff'], Lamp_green: [1, '#5dffa6'], Lamp_red: [1, '#ff5a70'], Chequer_light: [1, '#9b98ad'], Chequer_dark: [1, '#0a0918'] };
+
+  // Sort a ship's meshes by the node that carries them: its textured shape, and one mesh of everything that shines.
+  function shipParts(model, names) {
+    const parts = Object.fromEntries(names.map((name) => [name, { hull: null, lights: [] }]));
+    model.updateMatrixWorld(true);
+    model.traverse((o) => {
+      if (!o.isMesh) return;
+      const shine = SHINE[o.material.name], home = names.includes(o.name) ? o.name : names.includes(o.parent?.name) ? o.parent.name : names[0];
+      if (!shine) { parts[home].hull = o; kept.push(o.geometry); return; }
+      const g = o.geometry.toNonIndexed(), n = g.attributes.position.count, at = new Float32Array(g.attributes.position.array), c = lin(shine[1]), colour = new Float32Array(n * 3), up = new Float32Array(n * 3);
+      o.geometry.dispose(); g.dispose(); o.material.dispose();
+      for (let i = 0; i < n; i++) { c.toArray(colour, i * 3); up[i * 3 + 2] = 1; }
+      const plain = new THREE.BufferGeometry();
+      for (const [key, array, size] of [['position', at, 3], ['normal', up, 3], ['color', colour, 3], ['aGlow', new Float32Array(n).fill(shine[0]), 1]]) plain.setAttribute(key, new THREE.BufferAttribute(array, size));
+      parts[home].lights.push(plain);
+    });
+    for (const name of names) if (!parts[name].hull) throw new Error(`the model has no "${name}"`);
+    return parts;
+  }
+
+  // On the low tier the drawn versions stay in use: they are lighter. Each swap is [drawn meshes, modelled groups].
+  const swaps = [];
+  function swap(drawn, modelled) {
+    swaps.push([drawn.map((m) => [m, m.geometry]), modelled]);
+    chooseModels();
+  }
+  function chooseModels() {
+    const plain = tier === 'low';
+    for (const [drawn, modelled] of swaps) {
+      for (const [m, geometry] of drawn) m.geometry = plain ? geometry : nothing;
+      for (const g of modelled) g.visible = !plain;
+    }
+    drawnRider.visible = plain || !rider;
+  }
+
+  // Put one node of a ship in place of drawn meshes; what moved those now moves this.
+  function fitPart(part, mat, lightMat, parent, shift = parent.position) {
+    if (shift.lengthSq()) mat = twin(mat, { uShift: { value: shift } });
+    const group = new THREE.Group();
+    parent.add(group);
+    mesh(part.hull.geometry, mat, group);
+    if (part.lights.length) { part.shine ??= part.lights.length > 1 ? merged(part.lights) : part.lights[0]; if (!kept.includes(part.shine)) kept.push(part.shine); mesh(part.shine, lightMat, group); }
+    return group;
+  }
+
+  async function loadRider() {
+    const { scene: model } = await loader.loadAsync(asset('rider.glb'));
+    const find = (name) => { const o = model.getObjectByName(name); if (!o) throw new Error(`the rider has no "${name}"`); return o; };
+    const names = ['rider', 'crank', 'wheel_rear', 'wheel_front'], [skin, turning, ...hoops] = names.map(find);
+    model.updateMatrixWorld(true);
+    if (dead) return;
+    const bones = Array.from({ length: 8 }, () => new THREE.Matrix4()), still4 = Array.from({ length: 8 }, () => new THREE.Matrix4());
+    const mat = modelMaterial(skin.material, { uBones: { value: bones }, uTrail: trailTint, uJersey: jersey, uGlowCol: flameCol }, { RIGGED: '', AMBIENT: '1.45', RIM: '.85' });
+    // Bone 0 is the bicycle, 1 the torso, then thigh, shin and foot on each side. Their places when the skin was made:
+    const made = [null, new THREE.Matrix4().makeTranslation(0, -RIG.hipY, -RIG.hipZ), ...['hip_r', 'knee_r', 'ankle_r', 'hip_l', 'knee_l', 'ankle_l'].map((name) => find(name).matrixWorld.clone().invert())];
+    const levers = [null, torso, legsOf[0].thigh, legsOf[0].shin, legsOf[0].shoe, legsOf[1].thigh, legsOf[1].shin, legsOf[1].shoe];
+    const flat = twin(mat, { uBones: { value: still4 } });       // the turning parts carry the same rig values, all of them bone 0
+    const body = new THREE.Group(), angle = turning.userData.crank_angle ?? 0;
+    const add = (o, m) => { const x = mesh(o.geometry, m, body); x.position.copy(o.position); kept.push(o.geometry); return x; };
+    add(skin, mat);
+    const pedals = add(turning, flat), spin = hoops.map((o) => add(o, flat));
+    ship.add(body);
+    swap([], [body]);
+    rider = { pose() {
+      for (let i = 1; i < 8; i++) { levers[i].updateMatrix(); bones[i].multiplyMatrices(levers[i].matrix, made[i]); }
+      pedals.rotation.x = turnOf - angle;
+      for (const w of spin) w.rotation.x = wheelTurn;
+    } };
+    rider.pose();
+    chooseModels();
+  }
+
+  async function loadArrival() {
+    const { scene: model } = await loader.loadAsync(asset('arrival-ship.glb')), parts = shipParts(model, ['body', 'drive']);
+    if (dead) return;
+    const mat = modelMaterial(parts.body.hull.material, { uShift: { value: new THREE.Vector3() }, uBay: bayGlow, uSoot: { value: 0 }, uHeat: { value: 0 } });
+    const whole = fitPart(parts.body, mat, hullMat, arrival);
+    const wheel = fitPart(parts.drive, mat, hullMat, driveRing);     // rides on the drawn ring, which turns
+    wheel.position.set(0, 0, 0);
+    swap(drawnArrival, [whole, wheel]);
+  }
+
+  async function loadHorizon() {
+    const { scene: model } = await loader.loadAsync(asset('horizon-ship.glb')), parts = shipParts(model, ['body', 'ring', 'door_l', 'door_r']);
+    if (dead) return;
+    const first = modelMaterial(parts.body.hull.material, { uShift: { value: new THREE.Vector3() }, uBay: bayGlow, uSoot: spentShip.u.uSoot, uHeat: spentShip.u.uHeat });
+    const second = twin(first, { uSoot: freshShip.u.uSoot, uHeat: freshShip.u.uHeat });
+    [[spentShip, first], [freshShip, second]].forEach(([s, mat]) => {
+      const made = [fitPart(parts.body, mat, s.mat, s.group), fitPart(parts.ring, mat, s.mat, s.ring)];
+      // The doors close the mouth, so they take the light, soot and heat of the prow and none of the hangar's shade.
+      s.doors.forEach((d, i) => { made.push(fitPart(parts[i ? 'door_r' : 'door_l'], mat, s.mat, d, d.position.clone().setZ(3))); });
+      swap(s.drawn, made);
+    });
+  }
+  const nothing = own(new THREE.BufferGeometry());
+  nothing.setAttribute('position', new THREE.BufferAttribute(new Float32Array(0), 3));
+  const trailTint = { value: Array.from({ length: 5 }, () => lin(YELLOW)) }, jersey = { value: 0 };
+
+  // One failed file only costs its own model.
+  const models = Promise.all([loadRider, loadArrival, loadHorizon].map((load) => load().then(() => { if (sceneReady) refresh(); }, (error) => { if (!dead) console.info(`Drawn version kept: ${error.message}`); })));
+  let sceneReady = false;
+
+  // The panoramas: this system's, and the next one's so that it is there when the ship comes out of the gateway.
+  const skies = new Map(), bitmaps = new THREE.ImageBitmapLoader().setOptions({ imageOrientation: 'flipY', premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+  function fetchSky(index) {
+    if (!PANORAMAS.has(index) || skies.has(index) || tier === 'low') return;
+    const entry = { map: null };
+    skies.set(index, entry);
+    bitmaps.loadAsync(asset(`sky-${index}.jpg`)).then((picture) => {
+      if (dead || skies.get(index) !== entry) { picture.close?.(); return; }
+      const t = entry.map = new THREE.Texture(picture);
+      t.colorSpace = THREE.SRGBColorSpace; t.flipY = false; t.wrapS = THREE.RepeatWrapping; t.minFilter = THREE.LinearMipmapLinearFilter; t.needsUpdate = true;
+      if (state.systemIndex === index && builtKey) { showSky(index); if (!looping()) skyU.uMix.value = 1; refresh(); }
+    }, (error) => { if (!dead) console.info(`Painted sky kept: ${error.message || 'it did not load'}`); });
+  }
+  function dropSky(index) {
+    const t = skies.get(index)?.map;
+    skies.delete(index);
+    if (t) { t.dispose(); t.image?.close?.(); }
+  }
+  // Use a system's panorama if it is here. Returns whether it is.
+  function showSky(index) {
+    const t = skies.get(index)?.map ?? null;
+    skyU.uPanorama.value = t ?? blank;
+    lentSky.uSky.value = holeU.uSky.value = t ?? nebulaMap.texture;
+    lentSky.uSkyOn.value = t ? 1 : 0;
+    return !!t;
+  }
+
   pedal();
 
   const flare = mesh(billboard, material(BILL_VS, GLINT_FS, { uCol: flameCol, uPower: { value: 0.3 }, uSize: { value: 1 } }, ADD), ship, 6);
@@ -1646,6 +1900,7 @@ export async function createScene(canvas, { onCue } = {}) {
     composer.renderTarget1.samples = 0;
     composer._pixelRatio = ratio;
     composer.setSize(W, H);
+    chooseModels();
     bloom.enabled = t.bloom > 0;
     if (t.bloom) bloom.setSize(W * ratio * t.bloom, H * ratio * t.bloom);
     for (const p of [...layers, exhaust, sparks]) p.geometry.setDrawRange(0, Math.ceil(p.userData.count * (p === layers[0] ? Math.max(0.5, t.points) : t.points)));
@@ -1670,6 +1925,7 @@ export async function createScene(canvas, { onCue } = {}) {
     wanted = q in TIERS ? q : 'auto';
     if (wanted !== 'auto') tier = wanted;
     applyTier();
+    if (builtKey) fetchSky(state.systemIndex);                  // skipped until now if the tier was low
     refresh();
   }
 
@@ -1789,9 +2045,15 @@ export async function createScene(canvas, { onCue } = {}) {
     u.uOff.value.set(rnd() * 40, rnd() * 40, rnd() * 40);
     u.uDensity.value = look.density;
     u.uScale.value = look.scale;
-    const size = TIERS[tier].sky;
-    if (nebulaMap.width !== size) nebulaMap.setSize(size, size / 2);
-    bake(nebulaBake, nebulaMap);
+    for (const index of [...skies.keys()]) if (index !== systemIndex && index !== (systemIndex + 1) % 4) dropSky(index);
+    fetchSky(systemIndex);
+    fetchSky((systemIndex + 1) % 4);
+    if (showSky(systemIndex)) skyU.uMix.value = 1; else {
+      skyU.uMix.value = 0;
+      const size = TIERS[tier].sky;
+      if (nebulaMap.width !== size) nebulaMap.setSize(size, size / 2);
+      bake(nebulaBake, nebulaMap);
+    }
     wispBake.uniforms.uA.value = look.a; wispBake.uniforms.uB.value = look.b;
     if (wispMap.width !== 2048) wispMap.setSize(2048, 1024);
     bake(wispBake, wispMap);
@@ -1888,6 +2150,8 @@ export async function createScene(canvas, { onCue } = {}) {
     trailU.uCount.value = colours.length;
     for (let i = 0; i < 5; i++) trailU.uCols.value[i].set(colours[i % colours.length]);
     flameCol.value.set(colours[0]);
+    for (let i = 0; i < 5; i++) trailTint.value[i].set(colours[i % colours.length]);
+    jersey.value = colours.length === 2 ? 1 : colours.length > 2 ? 2 : 0;
     if (snap) shipPos = state.position;
   }
 
@@ -2216,7 +2480,9 @@ export async function createScene(canvas, { onCue } = {}) {
     tunnelU.uPower.value = fx.tunnel;
     mouth.material.uniforms.uPower.value = fx.tunnel * 0.9;
     tunnel.visible = mouth.visible = fx.tunnel > 0.004;
-    nebula.material.color.setScalar(1 - 0.85 * clamp(fx.tunnel, 0, 1));
+    if (skyU.uPanorama.value !== blank && skyU.uMix.value < 1) skyU.uMix.value = Math.min(1, skyU.uMix.value + Math.min(dt, 0.1) / 1.4);
+    for (const m of shells) m.material.opacity = m.userData.power * (1 - 0.55 * skyU.uMix.value);
+    skyU.uLight.value = 1 - 0.85 * clamp(fx.tunnel, 0, 1);
 
     // Where the great body's light falls in the picture, for shafts and the lens streak.
     v1.copy(bodies[bodyKind].position).add(sky.position);
@@ -2887,6 +3153,8 @@ export async function createScene(canvas, { onCue } = {}) {
     listeners.forEach(([on, type, fn]) => on.removeEventListener(type, fn));
     canvas.style.touchAction = oldTouch;
     owned.forEach((thing) => thing.dispose());
+    kept.forEach((thing) => { thing.dispose(); thing.image?.close?.(); });
+    [...skies.keys()].forEach(dropSky);
     scene.clear();
     renderer.resetState();                                     // leave the context clean for a later createScene
     renderer.dispose();
@@ -2895,6 +3163,10 @@ export async function createScene(canvas, { onCue } = {}) {
   const info = () => ({ quality: tier, fps: Math.round(fps), drawCalls: renderer.info.render.calls, triangles: renderer.info.render.triangles });
 
   // ---------- warm-up ----------
+  // Wait a moment for the models: from a local disk or a warm cache they are here before the first frame. If not,
+  // the drawn versions start and the models take over when they arrive.
+  await Promise.race([models, new Promise((done) => { setTimeout(done, 1500); })]);
+  sceneReady = true;
   // Compile every shader, including those of shots not yet played, so that no shot stutters when it starts.
   W = Math.max(1, Math.round(canvas.clientWidth)); H = Math.max(1, Math.round(canvas.clientHeight));
   seenRatio = Math.min(window.devicePixelRatio || 1, 2);

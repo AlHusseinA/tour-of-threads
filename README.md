@@ -93,8 +93,27 @@ No framework and no build step: plain ES modules that the browser loads as they 
 | `app/visuals.js` | A 2D canvas map, used when WebGL is unavailable or 3D is switched off |
 | `app/audio.js` | All sound, synthesised with Web Audio: cues, white and pink noise, a deep hum, a slow Bach prelude and more. There are no audio files |
 | `test/core.test.js` | 39 behaviour tests for the rules |
+| `app/assets/` | Models (and unused sky panoramas) built by the Blender scripts |
+| `blender/` | Python scripts that rebuild every asset, and comparison stills |
 
 Settings include scene quality (automatic, high, medium, low, or the flat 2D map), a switch for the film moments, and a dim mode for sessions.
+
+## This branch: `blender-exp`
+
+An experiment, not yet merged into `main`. The rider and both ships are modelled in Blender by script and loaded as `.glb` files; `main` draws them in code.
+
+| Item | Against `main` | In use here |
+|---|---|---|
+| Rider and bike | Clearly better: believable body, a real-looking road bike, a jersey that follows the trail colour | Yes |
+| Horizon ship | Clearly better: tiled heat shield, plating, engine bells | Yes |
+| Arrival ship | Better, by less | Yes |
+| Sky panoramas | About the same, and duller in the fourth system | No (files are included; set `PANORAMAS` near the top of `app/scene3d.js` to try them) |
+
+Side-by-side stills are in `blender/compare/` (`main` on the left). The difference is small at the default zoom and shows most when zoomed in, at launch and in the jump.
+
+- **Assets:** `app/assets/`, about 8 MB of models. If a file is missing or fails to load, the scene keeps the drawn version of that item. The low quality tier always uses the drawn versions.
+- **Rebuild:** with Python 3.13, `pip install bpy numpy scipy scikit-image pillow`, then `python3 blender/build.py`. It needs no Blender install and no GPU; it took about half an hour on two CPU cores.
+- **Not yet checked:** frame rate and heat on a real GPU. The models' shading does more work per pixel than `main`.
 
 ## Status
 
