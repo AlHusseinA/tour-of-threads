@@ -1,6 +1,5 @@
 # Tour of Threads
 
-By Al-Hussein Abutaleb, with Claude.
 
 **A focus app for people who start too many things and finish too few.** It holds every open thread of your work and life, lets only one be live in each of four lanes, and makes finishing a thread the only thing that moves the game forward: each finish wins a stage on a 3D space voyage in which every solar system is a cycling grand tour.
 
