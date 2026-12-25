@@ -1,4 +1,4 @@
-"""Shared tools for building the Tour of Threads assets.
+"""Shared tools for building the Closing threads assets.
 
 Everything is described in the app's own space (x to the side, y up, z forward, metres for the rider and
 scene units for the ships) as plain numpy arrays. Blender turns those arrays into meshes, simplifies and

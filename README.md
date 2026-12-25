@@ -1,4 +1,4 @@
-# Tour of Threads
+# Closing threads
 
 
 **A focus app for people who start too many things and finish too few.** It holds every open thread of your work and life, lets only one be live in each of four lanes, and makes finishing a thread the only thing that moves the game forward: each finish wins a stage on a 3D space voyage in which every solar system is a cycling grand tour.
@@ -54,8 +54,8 @@ The screenshots use invented sample threads.
 You need Python 3 (any recent version) and an internet connection, because three.js and the fonts load from a CDN.
 
 ```
-git clone https://github.com/AlHusseinA/tour-of-threads.git
-cd tour-of-threads
+git clone https://github.com/AlHusseinA/closing-threads.git
+cd closing-threads
 python3 -m http.server 8000 --directory app
 ```
 

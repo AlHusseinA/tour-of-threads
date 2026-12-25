@@ -217,7 +217,7 @@ $('amb-select').addEventListener('change', () => setAmbience($('amb-select').val
 // ---------- heads-up display ----------
 function renderHero() {
   const v = core.voyage(S.meta);
-  $('tour-eyebrow').textContent = (v.lap ? 'Voyage ' + (v.lap + 1) + ' · ' : '') + 'Grand tour ' + (v.systemIndex + 1) + ' of ' + core.SYSTEMS.length + ' · ' + core.SYSTEMS[v.systemIndex].theme;
+  $('tour-eyebrow').textContent = (v.lap ? 'Voyage ' + (v.lap + 1) + ' · ' : '') + 'Now riding · solar system ' + (v.systemIndex + 1) + ' of ' + core.SYSTEMS.length + ' · ' + core.SYSTEMS[v.systemIndex].theme;
   $('tour-name').textContent = core.tourName(v.systemIndex);
   const stage = Math.min(core.STAGES_PER_SYSTEM, Math.floor(v.position) + 1);
   $('tour-sub').textContent = 'Stage ' + stage + ' of ' + core.STAGES_PER_SYSTEM + ' · ' + Math.round((v.position % 1) * 100) + '% of this leg ridden';
@@ -644,7 +644,7 @@ function tick() {
   const sec = Math.ceil(left / 1000), text = String(Math.floor(sec / 60)).padStart(2, '0') + ':' + String(sec % 60).padStart(2, '0');
   $('f-time').textContent = text;
   $('f-bar').style.width = (100 - (left / total) * 100).toFixed(1) + '%';
-  document.title = text + ' · Tour of Threads';
+  document.title = text + ' · Closing threads';
 }
 // early = ended by hand. Either way only the minutes actually ridden are logged.
 function endSession(early, silent) {
@@ -653,7 +653,7 @@ function endSession(early, silent) {
   const s = session, end = Math.min(now(), s.startedAt + s.durationMin * 60000);
   const minutes = Math.min(s.durationMin, Math.floor((end - s.startedAt) / 60000));
   session = null; saveSession();
-  document.title = 'Tour of Threads';
+  document.title = 'Closing threads';
   const t = S.threads[s.threadId];
   const hadToday = core.streak(S.meta, now()).todayDone;
   const out = t && t.status === 'live' && minutes > 0 ? act((st) => core.logSession(st, s.threadId, minutes, end), { quiet: true }) : null;
