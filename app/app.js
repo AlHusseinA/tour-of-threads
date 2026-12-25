@@ -464,6 +464,8 @@ function openDialog(title, body, submitLabel, submit, { cancel = 'Cancel', submi
   if (!dlg.open) dlg.showModal();
   const first = dlgIn.querySelector('input[type=text],textarea');
   if (first) first.focus();
+  else { const head = dlgIn.querySelector('h2'); head.tabIndex = -1; head.focus({ preventScroll: true }); }   // start reading at the top, not at the buttons
+  dlg.scrollTop = 0;
 }
 dlgIn.addEventListener('submit', (ev) => { ev.preventDefault(); if (onSubmit && onSubmit() !== false) dlg.close(); });
 function field(label, control) { // a single control gets a real <label>; a group of radios or checkboxes gets a named group
@@ -725,8 +727,8 @@ $('btn-settings').addEventListener('click', () => {
   const backup = h('button', { class: 'btn small ghost', type: 'button', text: 'Copy a backup of my data', tip: 'Copy everything the app has saved as text, to paste somewhere safe.', onclick: () => navigator.clipboard.writeText(store.backup()).then(() => toast('Backup copied. Paste it somewhere safe.'), () => toast('Copy was blocked by the browser.')) });
   openDialog('Settings', [
     field('Scene quality', quality),
-    h('label', { class: 'check' }, cine, 'Film moments: opening, launch, stage win, hyperspace jump'),
-    field('Ship trail', seg('set-trail', trails.map((u) => [u.id, u.open ? u.name.replace(' trail', '') : u.name.replace(' trail', '') + ' · L' + u.level, !u.open]), set.trail)),
+    h('label', { class: 'check' }, cine, 'Film moments: opening, launch, stage win, black hole jump'),
+    field('Jersey and trail', seg('set-trail', trails.map((u) => [u.id, u.open ? u.name.replace(' trail', '') : u.name.replace(' trail', '') + ' · L' + u.level, !u.open]), set.trail)),
     field('Planned rest days (they never break the streak)', days),
     field('Volume', vol),
     h('label', { class: 'check' }, sfx, 'Sound cues'),

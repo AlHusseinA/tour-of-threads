@@ -7,7 +7,7 @@ export const LANES = ['work', 'career', 'learning', 'life'];
 export const LANE_NAMES = { work: 'Work', career: 'Career', learning: 'Learning & projects', life: 'Life' };
 export const LOCK_DAYS = 3;            // cooling-off for new ideas
 export const STAGES_PER_SYSTEM = 6;    // threads to finish to win one tour
-export const LEG_MINUTES = 300;        // focus minutes that carry the ship 100% of a leg (capped at 90%)
+export const LEG_MINUTES = 300;        // focus minutes that carry the rider 100% of a leg (capped at 90%)
 export const STREAK_MIN_SESSION = 10;  // minutes a session needs to count for the streak
 export const MAX_KITS = 2;
 

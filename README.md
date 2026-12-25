@@ -2,35 +2,77 @@
 
 By Al-Hussein Abutaleb, with Claude.
 
-A focus app for people who start too many things. Every open thread of work and life sits in one of four lanes, only one thread may be live per lane, and finishing a thread wins a stage on a 3D space voyage in which each solar system is a cycling grand tour.
+**A focus app for people who start too many things and finish too few.** It holds every open thread of your work and life, lets only one be live in each of four lanes, and makes finishing a thread the only thing that moves the game forward: each finish wins a stage on a 3D space voyage in which every solar system is a cycling grand tour.
 
-![The horizon ship: armoured and shielded, waiting at the sixth planet in front of the black hole](screenshots/horizon-ship.jpg)
+It runs in a desktop browser on Mac or Windows. All you need installed is Python.
 
-## What is a thread?
+![The bridge: the solar system you are riding through, this week's finished threads, and the four lanes](screenshots/bridge.jpg)
 
-Any unfinished line of effort in your life: a run of tasks that stays open in your head until you finish it or let it go. A job application, a course, a tax return, a difficult conversation. Not a single task, and not a wish with no end.
+## Is this for you?
 
-## Why it exists
+It is if this sounds familiar:
 
-The problem it targets is dispersion: opening a new thread before the current one is finished, until nothing gets finished at all. The app does three things about that.
+- You have a dozen things in progress and cannot say which one you finished last.
+- A to-do list does not help, because the problem is not remembering what to do. It is switching away before anything is done.
+- You want a tool that pushes back when you try to start one more thing.
 
-1. It holds every open thread, so nothing has to be kept in your head.
-2. It ranks them and lets only one be live in each lane.
-3. It makes finishing the only thing that moves the game forward.
+A **thread** here means any unfinished line of effort in your life: a run of tasks that stays open in your head until you finish it or let it go. A job application, a course, a tax return, a difficult conversation. Not a single task, and not a wish with no end.
 
-The number on the home screen is **threads finished this week**. That is the measure of whether it works.
+## What it does about it
+
+| What pulls you off course | What the app does |
+|---|---|
+| A new idea feels more exciting than the thread you are on | New ideas go into the **idea bay** and are locked for 3 days. If one still matters then, it can join a lane |
+| The current thread gets hard or dull, so you switch | Only **one live thread per lane**. Switching costs a one-line resume note, and a **Stuck** button shrinks the next step to a 10-minute version |
+| Something lands from someone else | An outside demand skips the lock only if it has a real deadline |
+| You worry about everything you are not doing | Every parked thread keeps its next step and a **visible score**, so you can see it is held and where it ranks |
+| Being busy feels like progress | Opening the app, capturing ideas and parking earn nothing. Focused minutes earn a little; **finishing** earns the most and is the only thing that moves you to the next planet |
+
+The number on the home screen is **threads finished this week**. That is the measure of whether it is working for you.
+
+## A day with it
+
+1. **Empty your head (first time only).** Type every open thread into its lane: Work, Career, Learning & projects, Life. Give each an importance and a size.
+2. **Start the tour.** From then on, anything new has to wait in the idea bay.
+3. **Choose one live thread per lane.** The app ranks the parked ones and shows its working, so the top one is usually the right pick.
+4. **Ride a focus session.** Name one concrete step, choose a length from 20 minutes up, and go. The rider sets off and the clock runs over a calm view of the road.
+5. **Finish.** When a thread is truly done, the planet lights up in its lane colour, the lane is free, and the ranking tells you what to pick up next.
+
+Six finished threads complete a solar system, which is about a month at one or two a week. Then a horizon ship carries you through a black hole to the next.
 
 ## What it looks like
 
-| The bridge | A focus session |
+| A focus session | Winning a tour |
 |---|---|
-| ![The bridge: the solar system, the stats and the four lanes](screenshots/bridge.jpg) | ![A focus session: a calm chase shot with the clock](screenshots/session.jpg) |
+| ![A focus session: the rider on the road with the clock, the thread and its next step](screenshots/session.jpg) | ![The horizon ship, shield up, diving into the black hole](screenshots/jump.jpg) |
 
-![Through the event horizon: the horizon ship, shield up, on its way to the next system](screenshots/jump.jpg)
+![Arriving in the next system after the crossing](screenshots/new-system.jpg)
 
 The screenshots use invented sample threads.
 
-## The rules
+## Try it
+
+You need Python 3 (any recent version) and an internet connection, because three.js and the fonts load from a CDN.
+
+```
+git clone https://github.com/AlHusseinA/tour-of-threads.git
+cd tour-of-threads
+python3 -m http.server 8000 --directory app
+```
+
+Then open <http://localhost:8000>. The server has to be started from the project folder (the one that contains `app/`). On Windows use `py -m http.server 8000 --directory app`. If you have Node, `npm start` does the same.
+
+If the browser shows **Error 404, File not found**, the command was run from a different folder. `cd` into the project folder first.
+
+It needs a web server because browsers do not load JavaScript modules from a double-clicked file.
+
+Use a desktop browser with a reasonably recent graphics card. It was built and tested in Chrome on macOS and Linux; Windows and other browsers should work but have not been checked. If 3D is unavailable or too heavy, Settings has lighter quality levels and a flat 2D map.
+
+### Where your data lives
+
+Run this way, everything is saved in that browser on that computer, and none of your threads leave it. The only network requests are for three.js and the fonts. Clearing the browser's site data erases your threads, so use **Settings → Copy a backup of my data** now and then. There is no restore button yet; the backup is plain text you can keep.
+
+## The rules in full
 
 - **Four lanes:** Work, Career, Learning & projects, Life. One live thread per lane; everything else is parked and ranked.
 - **Ranking:** score = (importance × 2 + deadline pressure + finish-line bonus) ÷ size weight. The app shows the working for every score.
@@ -55,22 +97,6 @@ The screenshots use invented sample threads.
 | Sound is optional and has no lyrics | Background music mostly makes no difference; lyrics get in the way (Cheah et al. 2022; Vasilev et al. 2018) |
 
 The 3-day idea lock is a design choice, not a research finding.
-
-## Run it
-
-You need Python 3 (any recent version) and an internet connection, because three.js and the fonts load from a CDN.
-
-Open a terminal **in this folder** (the one that contains `app/`), then:
-
-```
-python3 -m http.server 8000 --directory app
-```
-
-and open <http://localhost:8000>. On Windows use `py -m http.server 8000 --directory app`. If you have Node, `npm start` does the same.
-
-If the browser shows **Error 404, File not found**, the command was run from a different folder. `cd` into this one first.
-
-It needs a web server because browsers do not load JavaScript modules from a double-clicked file. Run this way, your threads are saved in that browser only.
 
 ## Test
 
@@ -108,7 +134,7 @@ The rider and both ships are modelled in Blender by script and loaded as `.glb` 
 
 ## Status
 
-A personal project, built over two days. Known gaps: no phone-first layout, no reminders when the app is closed, and the 3D scene has not been profiled on a range of hardware.
+A personal project, built over two days. Known gaps: no phone-first layout, no reminders when the app is closed, no way yet to restore a backup, and the 3D scene has not been profiled on a range of hardware, or tested on Windows or outside Chrome.
 
 ## How it was built
 
